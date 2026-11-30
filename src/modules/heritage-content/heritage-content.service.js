@@ -7,12 +7,41 @@ import {
 } from '../home-content/home-content.upload.js';
 import { mergePortfolioContent } from '../portfolio-content/portfolio-content.utils.js';
 
+// Sustainability images are listed in content.images. Any stored image whose
+// field is no longer listed there has been deleted by the admin.
+function pruneUnlistedImages(sectionName, content, images = []) {
+  if (sectionName !== 'sustainability') return images;
+
+  const listedFields = new Set(
+    (Array.isArray(content?.images) ? content.images : []).map((item) => item?.field),
+  );
+
+  return images.filter((image) => listedFields.has(image.field));
+}
+
+// function serializeSection(section) {
+//   return {
+//     id: section._id.toString(),
+//     section: section.section,
+//     content: section.content,
+//     images: latestImagesByField(section.images),
+//     createdAt: section.createdAt,
+//     updatedAt: section.updatedAt,
+//   };
+// }
+
 function serializeSection(section) {
+  const images = pruneUnlistedImages(
+    section.section,
+    section.content,
+    latestImagesByField(section.images),
+  );
+
   return {
     id: section._id.toString(),
     section: section.section,
     content: section.content,
-    images: latestImagesByField(section.images),
+    images,
     createdAt: section.createdAt,
     updatedAt: section.updatedAt,
   };
@@ -46,15 +75,34 @@ export async function saveHeritageSection(sectionName, content, files, isCreate)
   }
 
   const savedContent = isCreate ? content : mergePortfolioContent(currentSection.content, content);
+  // const images = await uploadHomeImages(sectionName, files, 'heritage');
+  // const updatedImages = replaceImagesByField(currentSection?.images, images);
+  // const section = isCreate
+  //   ? await HeritageSection.create({ section: sectionName, content: savedContent, images })
+  //   : await HeritageSection.findOneAndUpdate(
+  //       { section: sectionName },
+  //       images.length
+  //         ? { $set: { content: savedContent, images: updatedImages } }
+  //         : { $set: { content: savedContent } },
+  //       { new: true, runValidators: true },
+  //     );
+
   const images = await uploadHomeImages(sectionName, files, 'heritage');
-  const updatedImages = replaceImagesByField(currentSection?.images, images);
+  const updatedImages = pruneUnlistedImages(
+    sectionName,
+    savedContent,
+    replaceImagesByField(currentSection?.images, images),
+  );
+
   const section = isCreate
-    ? await HeritageSection.create({ section: sectionName, content: savedContent, images })
+    ? await HeritageSection.create({
+        section: sectionName,
+        content: savedContent,
+        images: pruneUnlistedImages(sectionName, savedContent, images),
+      })
     : await HeritageSection.findOneAndUpdate(
         { section: sectionName },
-        images.length
-          ? { $set: { content: savedContent, images: updatedImages } }
-          : { $set: { content: savedContent } },
+        { $set: { content: savedContent, images: updatedImages } },
         { new: true, runValidators: true },
       );
 

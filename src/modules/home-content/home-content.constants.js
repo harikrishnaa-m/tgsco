@@ -11,6 +11,8 @@ export const HOME_SECTIONS = [
   'blog',
   'news-events',
   'footer',
+  'terms-of-service',
+  'privacy-policy',
 ];
 
 export function isHomeSection(value) {

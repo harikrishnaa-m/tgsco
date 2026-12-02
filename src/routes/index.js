@@ -20,6 +20,7 @@ import returnsRoutes from '../modules/returns/returns.routes.js';
 import profileRoutes from '../modules/profile/profile.routes.js';
 import inventoryRoutes from '../modules/inventory/inventory.routes.js';
 import notificationRoutes from '../modules/notifications/notifications.routes.js';
+import dashboardRoutes from '../modules/dashboard/dashboard.routes.js';
 
 const router = Router();
 
@@ -38,6 +39,7 @@ router.use('/cart', cartRoutes);
 router.use('/wishlist', wishlistRoutes);
 router.use('/addresses', addressRoutes);
 router.use('/checkout', checkoutRoutes);
+router.use('/admin/dashboard', dashboardRoutes);
 router.use('/admin', adminRoutes);
 router.use('/admin/inventory', inventoryRoutes);
 router.use('/notifications', notificationRoutes);

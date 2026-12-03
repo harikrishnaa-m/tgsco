@@ -4,6 +4,10 @@ const id = z.string().regex(/^[a-f\d]{24}$/i, 'Provide a valid product ID.');
 const quantity = z.number().int().positive('Quantity must be greater than zero.');
 const reason = z.string().trim().min(1, 'A stock movement reason is required.').max(500);
 
+export const summaryQuery = z.object({
+  active: z.enum(['true', 'false', 'all']).default('all'),
+});
+
 export const productId = id;
 export const inventoryQuery = z.object({
   search: z.string().trim().max(100).optional(),

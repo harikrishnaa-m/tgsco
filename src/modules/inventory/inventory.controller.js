@@ -34,8 +34,13 @@ export const list = async (req, res) =>
       ),
     ),
   });
+// export const summary = async (req, res) =>
+//   res.json({ success: true, data: await service.inventorySummary() });
 export const summary = async (req, res) =>
-  res.json({ success: true, data: await service.inventorySummary() });
+  res.json({
+    success: true,
+    data: await service.inventorySummary(parse(v.summaryQuery, req.query)),
+  });
 export const filters = async (req, res) =>
   res.json({ success: true, data: await service.inventoryFilters() });
 export const detail = async (req, res) =>

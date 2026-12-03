@@ -9,14 +9,32 @@ import { mergePortfolioContent } from '../portfolio-content/portfolio-content.ut
 
 // Sustainability images are listed in content.images. Any stored image whose
 // field is no longer listed there has been deleted by the admin.
+
 function pruneUnlistedImages(sectionName, content, images = []) {
-  if (sectionName !== 'sustainability') return images;
+  if (sectionName === 'sustainability') {
+    const listed = new Set(
+      (Array.isArray(content?.images) ? content.images : []).map((item) => item?.field),
+    );
+    return images.filter((image) => listed.has(image.field));
+  }
 
-  const listedFields = new Set(
-    (Array.isArray(content?.images) ? content.images : []).map((item) => item?.field),
-  );
+  if (sectionName === 'mission-guides') {
+    const listed = new Set(
+      (Array.isArray(content?.people) ? content.people : []).map((p) => p?.imageField),
+    );
+    listed.add(content?.iconField || 'decorativeIcon');
+    return images.filter((image) => listed.has(image.field));
+  }
 
-  return images.filter((image) => listedFields.has(image.field));
+  if (sectionName === 'awards') {
+    const listed = new Set(
+      (Array.isArray(content?.awards) ? content.awards : []).map((a) => a?.imageField),
+    );
+    listed.add(content?.iconField || 'decorativeIcon');
+    return images.filter((image) => listed.has(image.field));
+  }
+
+  return images;
 }
 
 // function serializeSection(section) {

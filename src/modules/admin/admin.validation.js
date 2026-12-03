@@ -19,6 +19,9 @@ const address = z.object({
   country: z.string().trim().min(2).default('India'),
 });
 
+const optionalText = (schema) =>
+  z.preprocess((v) => (v === '' || v === null ? undefined : v), schema.optional());
+
 export const orderQuery = z
   .object({
     search: z.string().trim().max(100, 'Search text cannot exceed 100 characters.').optional(),
@@ -124,27 +127,51 @@ export const invoiceBody = z.object({
   legalBusinessName: nonEmpty('Legal business name').max(200),
   displayBusinessName: z.string().trim().max(200).optional(),
   sellerAddress: address,
-  gstin: z
-    .string()
-    .trim()
-    .regex(/^[0-9A-Z]{15}$/, 'GSTIN must be a valid 15-character GSTIN.')
-    .optional(),
-  pan: z
-    .string()
-    .trim()
-    .regex(/^[A-Z]{5}[0-9]{4}[A-Z]$/, 'PAN must be a valid 10-character PAN.')
-    .optional(),
+  // gstin: z
+  //   .string()
+  //   .trim()
+  //   .regex(/^[0-9A-Z]{15}$/, 'GSTIN must be a valid 15-character GSTIN.')
+  //   .optional(),
+  // pan: z
+  //   .string()
+  //   .trim()
+  //   .regex(/^[A-Z]{5}[0-9]{4}[A-Z]$/, 'PAN must be a valid 10-character PAN.')
+  //   .optional(),
   contact: z.record(z.string(), z.any()).optional(),
-  invoicePrefix: z
-    .string()
-    .trim()
-    .regex(/^[A-Z0-9-]{1,12}$/, 'Invoice prefix must contain only letters, numbers, or hyphens.')
-    .optional(),
-  financialYear: z
-    .string()
-    .trim()
-    .regex(/^\d{4}-\d{2}$/, 'Financial year must use YYYY-YY format.')
-    .optional(),
+  // invoicePrefix: z
+  //   .string()
+  //   .trim()
+  //   .regex(/^[A-Z0-9-]{1,12}$/, 'Invoice prefix must contain only letters, numbers, or hyphens.')
+  //   .optional(),
+  // financialYear: z
+  //   .string()
+  //   .trim()
+  //   .regex(/^\d{4}-\d{2}$/, 'Financial year must use YYYY-YY format.')
+  //   .optional(),
+  gstin: optionalText(
+    z
+      .string()
+      .trim()
+      .regex(/^[0-9A-Z]{15}$/, 'GSTIN must be a valid 15-character GSTIN.'),
+  ),
+  pan: optionalText(
+    z
+      .string()
+      .trim()
+      .regex(/^[A-Z]{5}[0-9]{4}[A-Z]$/, 'PAN must be a valid 10-character PAN.'),
+  ),
+  invoicePrefix: optionalText(
+    z
+      .string()
+      .trim()
+      .regex(/^[A-Z0-9-]{1,12}$/, 'Invoice prefix must contain only letters, numbers, or hyphens.'),
+  ),
+  financialYear: optionalText(
+    z
+      .string()
+      .trim()
+      .regex(/^\d{4}-\d{2}$/, 'Financial year must use YYYY-YY format.'),
+  ),
   nextSequence: z
     .number({ error: 'Next invoice sequence must be a number.' })
     .int()
@@ -158,7 +185,10 @@ export const invoiceBody = z.object({
 });
 export const chargeBody = z
   .object({
-    type: z.enum(['shipping', 'packing'], { error: 'Charge type must be shipping or packing.' }),
+    // type: z.enum(['shipping', 'packing'], { error: 'Charge type must be shipping or packing.' }),
+    type: z.enum(['shipping', 'packing', 'additional'], {
+      error: 'Charge type must be shipping, packing, or additional.',
+    }),
     code: z
       .string()
       .trim()
@@ -180,9 +210,14 @@ export const chargeBody = z
       .min(0)
       .max(100, 'Charge percentage cannot exceed 100.')
       .optional(),
+    // freeAbove: z
+    //   .number({ error: 'freeAbove must be a number.' })
+    //   .nonnegative('freeAbove cannot be negative.')
+    //   .optional(),
     freeAbove: z
       .number({ error: 'freeAbove must be a number.' })
       .nonnegative('freeAbove cannot be negative.')
+      .nullable()
       .optional(),
     taxable: z.boolean().optional(),
     taxRate: z

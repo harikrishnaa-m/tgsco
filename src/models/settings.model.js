@@ -24,7 +24,12 @@ const invoiceSettingsSchema = new mongoose.Schema(
 
 const chargeSettingsSchema = new mongoose.Schema(
   {
-    type: { type: String, enum: ['shipping', 'packing'], required: true, index: true },
+    type: {
+      type: String,
+      enum: ['shipping', 'packing', 'additional'],
+      required: true,
+      index: true,
+    },
     code: { type: String, required: true, trim: true },
     name: { type: String, required: true },
     active: { type: Boolean, default: true },

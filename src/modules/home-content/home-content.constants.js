@@ -13,6 +13,7 @@ export const HOME_SECTIONS = [
   'footer',
   'terms-of-service',
   'privacy-policy',
+  'empowerment-schemes',
 ];
 
 export function isHomeSection(value) {

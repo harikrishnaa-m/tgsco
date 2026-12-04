@@ -115,8 +115,13 @@ export async function listInventory(query) {
   };
 }
 
-export async function inventorySummary() {
-  const products = await CatalogProduct.find({})
+// export async function inventorySummary() {
+//   const products = await CatalogProduct.find({})
+//     .select('stockQuantity reservedQuantity lowStockThreshold active')
+//     .lean();
+export async function inventorySummary({ active = 'all' } = {}) {
+  const filter = active === 'all' ? {} : { active: active === 'true' };
+  const products = await CatalogProduct.find(filter)
     .select('stockQuantity reservedQuantity lowStockThreshold active')
     .lean();
   return products.reduce(

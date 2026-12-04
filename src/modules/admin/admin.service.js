@@ -270,7 +270,7 @@ export async function settingsMeta() {
         ...paymentStatuses,
       ]),
     ],
-    chargeTypes: ['shipping', 'packing'],
+    chargeTypes: ['shipping', 'packing', 'additional'],
     couriers,
     currencies,
     totals: totals[0] || {},
@@ -278,13 +278,23 @@ export async function settingsMeta() {
 }
 export async function listSettings(type) {
   if (type === 'invoice') return InvoiceSettings.find({}).sort({ createdAt: -1 }).lean();
+  // return type === 'order-policies'
+  //   ? getOrderPolicies()
+  //   : type
+  //     ? ChargeSettings.find({ type }).sort({ createdAt: -1 }).lean()
+  //     : {
+  //         invoice: await InvoiceSettings.find({}).lean(),
+  //         charges: await ChargeSettings.find({}).lean(),
+  //         orderPolicies: await getOrderPolicies(),
+  //       };
+
   return type === 'order-policies'
     ? getOrderPolicies()
     : type
-      ? ChargeSettings.find({ type }).sort({ createdAt: -1 }).lean()
+      ? ChargeSettings.find({ type, archivedAt: null }).sort({ createdAt: -1 }).lean()
       : {
           invoice: await InvoiceSettings.find({}).lean(),
-          charges: await ChargeSettings.find({}).lean(),
+          charges: await ChargeSettings.find({ archivedAt: null }).lean(),
           orderPolicies: await getOrderPolicies(),
         };
 }
@@ -337,16 +347,29 @@ export async function saveCharge(data, chargeId) {
   }
   return ChargeSettings.create(data);
 }
+// export async function archiveCharge(id) {
+//   const updated = await ChargeSettings.findByIdAndUpdate(
+//     id,
+//     { active: false, archivedAt: new Date() },
+//     { new: true },
+//   );
+//   if (!updated)
+//     throw new AppError('The charge setting was not found.', {
+//       statusCode: 404,
+//       code: 'CHARGE_SETTING_NOT_FOUND',
+//     });
+//   return updated;
+// }
+
 export async function archiveCharge(id) {
-  const updated = await ChargeSettings.findByIdAndUpdate(
-    id,
-    { active: false, archivedAt: new Date() },
-    { new: true },
-  );
-  if (!updated)
+  const charge = await ChargeSettings.findById(id);
+  if (!charge)
     throw new AppError('The charge setting was not found.', {
       statusCode: 404,
       code: 'CHARGE_SETTING_NOT_FOUND',
     });
-  return updated;
+  charge.active = false;
+  charge.archivedAt = new Date();
+  charge.code = `${charge.code}-archived-${Date.now()}`;
+  return charge.save();
 }

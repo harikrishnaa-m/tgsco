@@ -635,3 +635,98 @@ export async function removeProduct(id) {
       code: 'PRODUCT_NOT_FOUND',
     });
 }
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const SEARCH_FIELDS = [
+  'name',
+  'slug',
+  'sku',
+  'shortDescription',
+  'categorySlug',
+  'categorySlugs',
+  'color',
+  'attributes.fabric',
+  'attributes.weave',
+  'attributes.colour',
+];
+
+export async function searchProducts(query) {
+  // every word must match at least one field, so "red pochampally" narrows results
+  const tokens = query.q.split(/\s+/).filter(Boolean).slice(0, 5);
+  const and = tokens.map((token) => {
+    const regex = new RegExp(escapeRegex(token), 'i');
+    return { $or: SEARCH_FIELDS.map((field) => ({ [field]: regex })) };
+  });
+
+  if (query.type) and.push({ $or: [{ type: query.type }, { types: query.type }] });
+  if (query.category) {
+    and.push({ $or: [{ categorySlug: query.category }, { categorySlugs: query.category }] });
+  }
+
+  const filter = { active: true, $and: and };
+
+  const phrase = escapeRegex(query.q);
+  const sort = {
+    relevance: { score: -1, createdAt: -1 },
+    newest: { createdAt: -1 },
+    'price-asc': { price: 1 },
+    'price-desc': { price: -1 },
+    name: { name: 1 },
+  }[query.sort];
+
+  const [items, total] = await Promise.all([
+    CatalogProduct.aggregate([
+      { $match: filter },
+      {
+        $addFields: {
+          // name starts with the phrase: 3, name contains it: 2, any other field: 0
+          score: {
+            $add: [
+              {
+                $cond: [
+                  { $regexMatch: { input: '$name', regex: `^${phrase}`, options: 'i' } },
+                  3,
+                  0,
+                ],
+              },
+              {
+                $cond: [{ $regexMatch: { input: '$name', regex: phrase, options: 'i' } }, 2, 0],
+              },
+            ],
+          },
+        },
+      },
+      { $sort: sort },
+      { $skip: (query.page - 1) * query.limit },
+      { $limit: query.limit },
+      {
+        $project: {
+          name: 1,
+          slug: 1,
+          price: 1,
+          originalPrice: 1,
+          discountPercent: 1,
+          currency: 1,
+          mainImage: 1,
+          categorySlug: 1,
+          type: 1,
+          stockQuantity: 1,
+        },
+      },
+    ]),
+    CatalogProduct.countDocuments(filter),
+  ]);
+
+  return {
+    items,
+    pagination: {
+      page: query.page,
+      limit: query.limit,
+      total,
+      pages: Math.ceil(total / query.limit),
+    },
+  };
+}

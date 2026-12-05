@@ -5,11 +5,7 @@ import {
 } from '../../models/settings.model.js';
 import { Order } from '../../models/order.model.js';
 import { AppError } from '../../errors/app-error.js';
-import {
-  initiateRazorpayRefund,
-  reconcileRazorpayRefund,
-  releaseReservations,
-} from '../checkout/checkout.service.js';
+import { releaseReservations } from '../checkout/checkout.service.js';
 import { notifyOrderOwner } from '../notifications/notifications.service.js';
 
 const transitions = {
@@ -66,7 +62,7 @@ export async function listAdminOrders(query) {
 export async function getAdminOrder(id) {
   return (await findOrder(id)).toObject();
 }
-export async function updateOrderStatus(id, status, message, adminId) {
+export async function updateOrderStatus(id, status, message, adminId, refund) {
   const order = await findOrder(id);
   if (!transitions[order.orderStatus]?.includes(status))
     throw new AppError(`Order status cannot change from "${order.orderStatus}" to "${status}".`, {
@@ -78,6 +74,25 @@ export async function updateOrderStatus(id, status, message, adminId) {
         allowedStatuses: transitions[order.orderStatus] || [],
       },
     });
+  if (status === 'refunded' && order.refund?.status === 'manual_pending') {
+    if (!refund?.refundMethod || !refund.refundReference)
+      throw new AppError('Manual refunds require method and reference before marking refunded.', {
+        statusCode: 400,
+        code: 'MANUAL_REFUND_DETAILS_REQUIRED',
+        details: { required: ['refundMethod', 'refundReference'] },
+      });
+    order.refund = {
+      ...order.refund,
+      status: 'processed',
+      method: refund.refundMethod,
+      reference: refund.refundReference,
+      processedAt: refund.refundProcessedAt || new Date(),
+      notes: refund.refundNotes,
+      processedBy: adminId,
+    };
+    order.refundedAmount = order.refund.amount;
+    if (order.refund.amount >= order.grandTotal) order.paymentStatus = 'refunded';
+  }
   order.orderStatus = status;
   if (
     status === 'delivered' &&
@@ -163,16 +178,13 @@ export async function cancelAdminOrder(id, reason, refund, adminId) {
   });
   order.orderStatus = 'cancelled';
   order.cancellation = { reason, by: adminId, at: new Date() };
-  if (order.paymentMethod === 'razorpay' && order.paymentStatus === 'captured') {
-    await initiateRazorpayRefund(
-      order,
-      {
-        amount: refund?.amount || order.grandTotal,
-        reason: 'order_cancellation',
-        notes: { orderId: String(order._id) },
-      },
-      `cancel-${order._id}`,
-    );
+  if (order.paymentMethod !== 'cod' && order.paymentStatus === 'captured') {
+    order.refund = {
+      ...refund,
+      status: 'manual_pending',
+      amount: refund?.amount || order.grandTotal,
+      reason: 'order_cancellation',
+    };
   } else if (order.paymentMethod === 'cod' && refund?.amount)
     order.refund = { ...refund, status: 'manual_pending', amount: refund.amount };
   order.timeline.push({ type: 'cancellation', message: reason, by: adminId });
@@ -230,14 +242,6 @@ export async function invoiceData(id) {
     order: (await findOrder(id)).toObject(),
     invoice: { ...(order.invoiceSnapshot || {}), invoiceNumber: order.invoiceNumber },
   };
-}
-export async function initiateRefund(id, input, idempotencyKey) {
-  const order = await findOrder(id);
-  return initiateRazorpayRefund(order, input, idempotencyKey);
-}
-export async function reconcileRefund(id, refundId) {
-  const order = await findOrder(id);
-  return reconcileRazorpayRefund(order, refundId);
 }
 export async function settingsMeta() {
   const [statuses, paymentStatuses, couriers, currencies, totals] = await Promise.all([

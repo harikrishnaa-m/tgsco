@@ -99,25 +99,25 @@ The `items` array contains complete order documents (the list query does not
 project a reduced DTO). A list item has `_id`, `createdAt`, and `updatedAt`,
 plus these order fields:
 
-| Field                                                                                          | Type/values          | Description                           |
-| ---------------------------------------------------------------------------------------------- | -------------------- | ------------------------------------- |
-| `orderNumber`                                                                                  | string               | Human-readable unique order number    |
-| `user`                                                                                         | ObjectId string      | Customer/user ID                      |
-| `items`                                                                                        | order item[]         | Product snapshots and quantities      |
-| `shippingAddress`, `billingAddress`                                                            | address snapshot     | Immutable checkout snapshots          |
-| `subtotal`, `shippingFee`, `taxAmount`, `discountAmount`, `packingFee`, `codFee`, `grandTotal` | number               | Monetary values in `currency`         |
-| `currency`                                                                                     | string               | Defaults to `INR`                     |
-| `paymentMethod`                                                                                | `cod` or `razorpay`  | Checkout payment method               |
-| `orderStatus`                                                                                  | order status         | Current fulfilment state              |
-| `paymentStatus`                                                                                | payment status       | Current payment state                 |
-| `razorpayOrderId`, `razorpayPaymentId`                                                         | string, optional     | Provider identifiers                  |
-| `reservationExpiresAt`                                                                         | ISO date, optional   | Reservation expiry                    |
-| `reservations`                                                                                 | reservation[]        | Inventory reservations                |
-| `shipment`                                                                                     | object or null       | Flexible shipment snapshot            |
-| `notes`, `timeline`                                                                            | string[], timeline[] | Admin notes and events                |
-| `cancellation`, `refund`                                                                       | object or null       | Cancellation/refund metadata          |
-| `refunds`                                                                                      | refund[]             | Provider refund records               |
-| `refundedAmount`                                                                               | number               | Amount currently refunded/in progress |
+| Field                                                                                          | Type/values                       | Description                           |
+| ---------------------------------------------------------------------------------------------- | --------------------------------- | ------------------------------------- |
+| `orderNumber`                                                                                  | string                            | Human-readable unique order number    |
+| `user`                                                                                         | ObjectId string                   | Customer/user ID                      |
+| `items`                                                                                        | order item[]                      | Product snapshots and quantities      |
+| `shippingAddress`, `billingAddress`                                                            | address snapshot                  | Immutable checkout snapshots          |
+| `subtotal`, `shippingFee`, `taxAmount`, `discountAmount`, `packingFee`, `codFee`, `grandTotal` | number                            | Monetary values in `currency`         |
+| `currency`                                                                                     | string                            | Defaults to `INR`                     |
+| `paymentMethod`                                                                                | `cod`, `cofee`, legacy `razorpay` | Checkout payment method               |
+| `orderStatus`                                                                                  | order status                      | Current fulfilment state              |
+| `paymentStatus`                                                                                | payment status                    | Current payment state                 |
+| `cofeeOrderId`, `cofeePaymentLink`                                                             | string, optional                  | CoFee payment identifiers/link        |
+| `reservationExpiresAt`                                                                         | ISO date, optional                | Reservation expiry                    |
+| `reservations`                                                                                 | reservation[]                     | Inventory reservations                |
+| `shipment`                                                                                     | object or null                    | Flexible shipment snapshot            |
+| `notes`, `timeline`                                                                            | string[], timeline[]              | Admin notes and events                |
+| `cancellation`, `refund`                                                                       | object or null                    | Cancellation/refund metadata          |
+| `refunds`                                                                                      | refund[]                          | Refund tracking records               |
+| `refundedAmount`                                                                               | number                            | Amount currently refunded/in progress |
 
 Pagination is `{ items, total, page, limit, pages }`; `pages` is
 `Math.ceil(total / limit)` and is `0` when there are no results.
@@ -173,7 +173,7 @@ fields:
 | ------------------- | ---------------------------------------------------------------------------------------------------------- |
 | Identity/customer   | `orderNumber`, `user`, `idempotencyKey`                                                                    |
 | Totals              | `subtotal`, `shippingFee`, `packingFee`, `codFee`, `taxAmount`, `discountAmount`, `grandTotal`, `currency` |
-| Payment             | `paymentMethod`, `paymentStatus`, `razorpayOrderId`, `razorpayPaymentId`                                   |
+| Payment             | `paymentMethod`, `paymentStatus`, `cofeeOrderId`, `cofeePaymentLink`                                       |
 | Reservation         | `reservationExpiresAt`, `reservations`, `processedWebhookEvents`                                           |
 | Snapshots           | `items`, `shippingAddress`, `billingAddress`, `sellerSnapshot`, `invoiceSnapshot`, `invoiceNumber`         |
 | Charges/tax         | `appliedCharges`, `taxBreakdown`                                                                           |
@@ -183,7 +183,7 @@ fields:
 `user` is the referenced user ID (it is not populated by this controller).
 The admin order endpoints do not add a separate `payment` object; payment
 information is represented by the order's `paymentMethod`, `paymentStatus`,
-`razorpayOrderId`, and `razorpayPaymentId` fields. (Checkout responses may
+`cofeeOrderId`, and `cofeePaymentLink` fields. (Checkout responses may
 include a transient `payment` object, which is outside this admin schema.)
 `items` are checkout-time snapshots:
 
@@ -239,7 +239,7 @@ Example (abridged only for long snapshot values):
     "discountAmount": 50,
     "grandTotal": 1543,
     "currency": "INR",
-    "paymentMethod": "razorpay",
+    "paymentMethod": "cofee",
     "paymentStatus": "captured",
     "orderStatus": "processing",
     "items": [],
@@ -387,45 +387,21 @@ document. `invoice` contains the invoice settings snapshot plus
 `country` (the settings request validation requires `line1`, `city`, `state`,
 and a six-digit `postalCode`).
 
-### `POST /admin/orders/:id/refunds`
+### Manual refunds
 
-Creates a full or partial Razorpay refund. The payment must be captured, the
-amount must be positive, and it cannot exceed the captured amount less existing
-non-failed refunds. Send an `Idempotency-Key` header.
+CoFee refunds are not initiated or reconciled through a provider API. A
+captured CoFee order cancelled by a customer or admin receives a
+`refund.status: "manual_pending"` record. After completing the transfer
+outside the API, use `PATCH /api/v1/admin/orders/:id/status` with
+`{ "status": "refunded", "refundMethod": "upi", "refundReference": "..." }`.
+For a pending manual order refund, method and reference are required; the
+backend records the admin, processing time, and notes. Full refunds also set
+`paymentStatus` to `refunded`.
 
-```json
-{
-  "amount": 100,
-  "reason": "Customer-approved partial refund",
-  "notes": { "supportTicket": "SUP-1001" }
-}
-```
-
-The amount is validated and converted to paise server-side. The response is
-the local refund record containing its Razorpay ID, payment ID, amount,
-currency, status, timestamps, reason, notes, and failure details when
-applicable.
-
-The refund response object has `refundId`, `paymentId`, `amount` (major
-currency units), `currency`, `status` (`created`, `processed`, `failed`, or
-`pending`), `reason`, `notes`, `idempotencyKey`, `createdAt`, `processedAt`,
-and `failure`. `failure` is null or an object containing provider failure
-details such as `reason`, `description`, and `code`. A repeated
-`Idempotency-Key` returns the existing local refund record.
-
-### `GET /admin/orders/:id/refunds/:refundId`
-
-Fetches the refund from Razorpay using server credentials, reconciles the local
-refund record, and returns the updated record. The refund must already belong
-to the specified order.
-
-The reconcile response is the same refund object. Reconciliation can update
-`amount`, `currency`, `status`, `createdAt`, `processedAt`, `notes`, and
-`failure`, and updates the order's `refunds`, `refund`, and `refundedAmount`
-fields. A fully processed/refunded refund sets order and payment status to `refunded`.
-If the refund is linked to a return, reconciliation completes that return
-automatically and records `Refund processed` and `Return completed` timeline
-entries.
+For return refunds, use the return status workflow below. Both COD and CoFee
+returns require a saved customer refund destination; admins must provide the
+refund method and transfer reference when marking the return `refunded` or
+`completed`.
 
 ## Order, payment, and shipment statuses
 
@@ -675,14 +651,7 @@ Important stable codes include:
 | `DUPLICATE_CHARGE_SETTING`        | Charge type/code already exists                              |
 | `CHARGE_SETTING_NOT_FOUND`        | Charge ID does not exist                                     |
 | `CHARGE_CALCULATION_FAILED`       | Active checkout charge configuration could not be calculated |
-| `INVALID_REFUND_REQUEST`          | Refund body validation failed                                |
-| `REFUND_IDEMPOTENCY_KEY_REQUIRED` | Refund creation requires an idempotency key                  |
-| `REFUND_PAYMENT_NOT_CAPTURED`     | The order has no captured Razorpay payment                   |
-| `REFUND_AMOUNT_EXCEEDED`          | Requested amount exceeds the remaining refundable amount     |
-| `REFUND_PROVIDER_NOT_CONFIGURED`  | Razorpay refund credentials are unavailable                  |
-| `REFUND_PROVIDER_ERROR`           | Razorpay rejected or could not complete the request          |
-| `REFUND_NOT_FOUND`                | Refund is not associated with the order                      |
-| `REFUND_NOT_FOUND_AT_PROVIDER`    | Razorpay no longer has the refund                            |
+| `MANUAL_REFUND_DETAILS_REQUIRED`  | Manual refund method/reference is required before completion |
 
 Malformed JSON, authentication failures, database validation failures, and
 unexpected failures use the repository's standard error-handler conventions.
@@ -719,14 +688,14 @@ unexpected failures use the repository's standard error-handler conventions.
   code normalization is not performed.
 - Charge `conditions` are stored metadata and are not interpreted beyond the
   configured flat, percentage, and free-above rules.
-- Refund creation depends on Razorpay availability; local records are updated
-  by the verified webhook or reconciliation endpoint.
+- CoFee refunds are manual; the system records a pending refund for
+  cancellation or return processing and does not call a provider refund API.
 
 ## Order policies and returns
 
 `GET /api/v1/admin/settings/order-policies` returns `{ cancellationAllowedUntil, returnWindowDays }`. Update it with `PUT /api/v1/admin/settings/order-policies`. The cancellation value is `pending_payment`, `confirmed`, `processing`, or `shipped`; return days is an integer from 0 to 365. Defaults are `shipped` and `7`.
 
-Admin return endpoints are `GET /api/v1/admin/orders/:id/returns`, `GET /api/v1/admin/returns`, `GET /api/v1/admin/returns/:returnId`, and `PATCH /api/v1/admin/returns/:returnId/status`. The detail endpoint validates the MongoDB return ID and returns `404 RETURN_NOT_FOUND` when the return does not exist. Its complete return record includes the customer, populated order and payment/refund data, pickup address, product snapshots, the customer-selected COD refund destination, and timeline. The status body is `{ "status": "approved", "message": "optional", "refundAmount": 0 }`. Supported statuses are `approved`, `rejected`, `pickup_pending`, `received`, `inspection_pending`, `approved_for_refund`, `refund_pending`, `refunded`, `completed`, and `cancelled`. Captured Razorpay refunds use the existing webhook/reconciliation lifecycle: a linked refund reported as `processed` or `refunded` automatically moves the return to `completed`, preserves the refund/payment status, and adds both refund and completion timeline entries. The `refunded` PATCH remains for legacy records; new processed refunds must not be manually completed. COD is recorded as `manual_pending` until an admin supplies the refund method and reference. No courier integration is performed.
+Admin return endpoints are `GET /api/v1/admin/orders/:id/returns`, `GET /api/v1/admin/returns`, `GET /api/v1/admin/returns/:returnId`, and `PATCH /api/v1/admin/returns/:returnId/status`. The detail endpoint validates the MongoDB return ID and returns `404 RETURN_NOT_FOUND` when the return does not exist. Its complete return record includes the customer, populated order and payment/refund data, pickup address, product snapshots, the customer-selected refund destination, and timeline. The status body is `{ "status": "approved", "message": "optional", "refundAmount": 0 }`. Supported statuses are `approved`, `rejected`, `pickup_pending`, `received`, `inspection_pending`, `approved_for_refund`, `refund_pending`, `refunded`, `completed`, and `cancelled`. Both COD and CoFee refunds are recorded as `manual_pending` until an admin performs the transfer and supplies the refund method and reference when marking the return `refunded` or `completed`. No courier or provider refund integration is performed.
 
 ## Returns administration
 
@@ -738,7 +707,7 @@ Use `GET /api/v1/admin/returns/:returnId` for the complete detail record,
 including populated customer/order data and the persisted payment, refund,
 pickup-address, product-snapshot, and timeline fields.
 Update a return with `PATCH /api/v1/admin/returns/:returnId/status` using
-`status`, optional `message`, and optional `refundAmount`. For a COD return,
+`status`, optional `message`, and optional `refundAmount`. For any return,
 moving to `refunded` or `completed` additionally requires
 `refundMethod` (`upi` or `bank_transfer`) and `refundReference`; admins may
 also provide `refundProcessedAt` and `refundNotes`. The API stores these
@@ -984,8 +953,8 @@ stock changes are protected with an optimistic stock check and return
 ## Admin in-app notifications
 
 Admins use the shared authenticated notification inbox at `/api/v1/notifications`
-for new orders, customer/merchant return requests and cancellations, failed or
-expired payments, failed Razorpay refunds, new contact inquiries, and
+for new orders, customer/merchant return requests and cancellations, expired
+payments, manual refunds requiring follow-up, new contact inquiries, and
 low/out-of-stock or replenished inventory alerts. The endpoints, query
 parameters, response fields, and frontend usage are documented in the
 [Customer and Merchant E-commerce Integration](./CUSTOMER-MERCHANT-ECOMMERCE-INTEGRATION.md#in-app-notifications)

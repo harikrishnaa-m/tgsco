@@ -104,7 +104,7 @@ export const query = z
     search: z.string().trim().max(100).optional(),
     status: z.string().trim().optional(),
     reason: z.string().trim().max(500).optional(),
-    paymentMethod: z.enum(['cod', 'razorpay']).optional(),
+    paymentMethod: z.enum(['cod', 'cofee', 'razorpay']).optional(),
     paymentStatus: z.string().trim().optional(),
     from: z.coerce.date().optional(),
     to: z.coerce.date().optional(),

@@ -14,8 +14,6 @@ router.post('/orders/:id/notes', c.notes);
 router.get('/orders/:id/notes', c.detail);
 router.post('/orders/:id/cancel', c.cancel);
 router.get('/orders/:id/invoice', c.invoice);
-router.post('/orders/:id/refunds', c.initiateRefund);
-router.get('/orders/:id/refunds/:refundId', c.reconcileRefund);
 router.get('/settings', c.settings);
 router.get('/settings/invoice', c.invoiceSettings);
 router.get('/settings/shipping', c.shippingSettings);

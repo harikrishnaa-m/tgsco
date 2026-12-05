@@ -1305,80 +1305,6 @@
                   }
                 }
               ]
-            },
-            {
-              "name": "Initiate refund",
-              "request": {
-                "method": "POST",
-                "header": [
-                  {
-                    "key": "Authorization",
-                    "value": "Bearer {{admin_token}}",
-                    "type": "text"
-                  },
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  },
-                  {
-                    "key": "Idempotency-Key",
-                    "value": "refund-{{$guid}}",
-                    "type": "text"
-                  }
-                ],
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"amount\": 100,\n  \"reason\": \"Customer-approved partial refund\",\n  \"notes\": {\n    \"supportTicket\": \"SUP-1001\",\n    \"requestedBy\": \"admin\"\n  }\n}",
-                  "options": {
-                    "raw": {
-                      "language": "json"
-                    }
-                  }
-                },
-                "url": "{{base_url}}/api/v1/admin/orders/{{order_id}}/refunds"
-              },
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('Successful response', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
-                      "if (pm.response.code >= 200 && pm.response.code < 300) { const body = pm.response.json(); const id = body.data && (body.data.refundId || (body.data.refund && body.data.refund.refundId)); if (id) pm.collectionVariables.set('refund_id', id); }"
-                    ]
-                  }
-                }
-              ]
-            },
-            {
-              "name": "Verify refund",
-              "request": {
-                "method": "GET",
-                "header": [
-                  {
-                    "key": "Authorization",
-                    "value": "Bearer {{admin_token}}",
-                    "type": "text"
-                  },
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "url": "{{base_url}}/api/v1/admin/orders/{{order_id}}/refunds/{{refund_id}}"
-              },
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('Successful response', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
-                      "if (pm.response.code >= 200 && pm.response.code < 300) { const body = pm.response.json(); const id = body.data && (body.data.refundId || (body.data.refund && body.data.refund.refundId)); if (id) pm.collectionVariables.set('refund_id', id); }"
-                    ]
-                  }
-                }
-              ]
             }
           ]
         },
@@ -3207,7 +3133,7 @@
               }
             },
             {
-              "name": "Create Razorpay Order",
+              "name": "Create CoFee Order",
               "request": {
                 "method": "POST",
                 "header": [
@@ -3230,7 +3156,7 @@
                 "url": "{{base_url}}/api/v1/checkout/orders",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"shippingAddressId\": \"{{address_id}}\",\n  \"paymentMethod\": \"razorpay\"\n}",
+                  "raw": "{\n  \"shippingAddressId\": \"{{address_id}}\",\n  \"paymentMethod\": \"cofee\"\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -3280,34 +3206,6 @@
                 ],
                 "url": "{{base_url}}/api/v1/checkout/orders/{{order_id}}/cancel"
               }
-            },
-            {
-              "name": "Verify Razorpay Payment",
-              "request": {
-                "method": "POST",
-                "header": [
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json",
-                    "type": "text"
-                  },
-                  {
-                    "key": "Authorization",
-                    "value": "Bearer {{customer_token}}",
-                    "type": "text"
-                  }
-                ],
-                "url": "{{base_url}}/api/v1/checkout/payments/razorpay/verify",
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"orderId\": \"{{order_id}}\",\n  \"razorpayOrderId\": \"{{razorpay_order_id}}\",\n  \"razorpayPaymentId\": \"{{razorpay_payment_id}}\",\n  \"razorpaySignature\": \"{{razorpay_signature}}\"\n}",
-                  "options": {
-                    "raw": {
-                      "language": "json"
-                    }
-                  }
-                }
-              }
             }
           ]
         },
@@ -3329,7 +3227,7 @@
                   }
                 ],
                 "url": "{{base_url}}/api/v1/refund-methods",
-                "description": "Refund method CRUD workflow. Use refundMethodId for COD return requests.",
+                "description": "Refund method CRUD workflow. Use refundMethodId for manual return refunds.",
                 "body": {
                   "mode": "raw",
                   "raw": "{\"method\":\"upi\",\"upiId\":\"customer.refunds@upi\",\"confirmUpiId\":\"customer.refunds@upi\",\"accountHolderName\":\"TGSCO Customer\",\"accountNumber\":\"\",\"confirmAccountNumber\":\"\",\"ifscCode\":\"\",\"confirmIfscCode\":\"\",\"bankName\":\"\",\"branchName\":\"\",\"accountType\":\"\",\"label\":\"Primary UPI\",\"isDefault\":true}"
@@ -3367,7 +3265,7 @@
                   }
                 ],
                 "url": "{{base_url}}/api/v1/refund-methods",
-                "description": "Refund method CRUD workflow. Use refundMethodId for COD return requests."
+                "description": "Refund method CRUD workflow. Use refundMethodId for manual return refunds."
               }
             },
             {
@@ -3385,7 +3283,7 @@
                   }
                 ],
                 "url": "{{base_url}}/api/v1/refund-methods/{{refund_method_id}}",
-                "description": "Refund method CRUD workflow. Use refundMethodId for COD return requests."
+                "description": "Refund method CRUD workflow. Use refundMethodId for manual return refunds."
               }
             },
             {
@@ -3403,7 +3301,7 @@
                   }
                 ],
                 "url": "{{base_url}}/api/v1/refund-methods/{{refund_method_id}}",
-                "description": "Refund method CRUD workflow. Use refundMethodId for COD return requests.",
+                "description": "Refund method CRUD workflow. Use refundMethodId for manual return refunds.",
                 "body": {
                   "mode": "raw",
                   "raw": "{\"method\":\"bank_transfer\",\"upiId\":\"\",\"confirmUpiId\":\"\",\"accountHolderName\":\"TGSCO Customer\",\"accountNumber\":\"123456789012\",\"confirmAccountNumber\":\"123456789012\",\"ifscCode\":\"HDFC0001234\",\"confirmIfscCode\":\"HDFC0001234\",\"bankName\":\"HDFC Bank\",\"branchName\":\"Main Branch\",\"accountType\":\"savings\",\"label\":\"Primary Bank Account\",\"isDefault\":true}"
@@ -3425,7 +3323,7 @@
                   }
                 ],
                 "url": "{{base_url}}/api/v1/refund-methods/{{refund_method_id}}",
-                "description": "Refund method CRUD workflow. Use refundMethodId for COD return requests."
+                "description": "Refund method CRUD workflow. Use refundMethodId for manual return refunds."
               }
             }
           ]
@@ -4596,7 +4494,7 @@
               }
             },
             {
-              "name": "Create Razorpay Order",
+              "name": "Create CoFee Order",
               "request": {
                 "method": "POST",
                 "header": [
@@ -4619,7 +4517,7 @@
                 "url": "{{base_url}}/api/v1/checkout/orders",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"shippingAddressId\": \"{{address_id}}\",\n  \"paymentMethod\": \"razorpay\"\n}",
+                  "raw": "{\n  \"shippingAddressId\": \"{{address_id}}\",\n  \"paymentMethod\": \"cofee\"\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -4669,34 +4567,6 @@
                 ],
                 "url": "{{base_url}}/api/v1/checkout/orders/{{order_id}}/cancel"
               }
-            },
-            {
-              "name": "Verify Razorpay Payment",
-              "request": {
-                "method": "POST",
-                "header": [
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json",
-                    "type": "text"
-                  },
-                  {
-                    "key": "Authorization",
-                    "value": "Bearer {{merchant_token}}",
-                    "type": "text"
-                  }
-                ],
-                "url": "{{base_url}}/api/v1/checkout/payments/razorpay/verify",
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"orderId\": \"{{order_id}}\",\n  \"razorpayOrderId\": \"{{razorpay_order_id}}\",\n  \"razorpayPaymentId\": \"{{razorpay_payment_id}}\",\n  \"razorpaySignature\": \"{{razorpay_signature}}\"\n}",
-                  "options": {
-                    "raw": {
-                      "language": "json"
-                    }
-                  }
-                }
-              }
             }
           ]
         },
@@ -4718,7 +4588,7 @@
                   }
                 ],
                 "url": "{{base_url}}/api/v1/refund-methods",
-                "description": "Refund method CRUD workflow. Use refundMethodId for COD return requests.",
+                "description": "Refund method CRUD workflow. Use refundMethodId for manual return refunds.",
                 "body": {
                   "mode": "raw",
                   "raw": "{\"method\":\"upi\",\"upiId\":\"customer.refunds@upi\",\"confirmUpiId\":\"customer.refunds@upi\",\"accountHolderName\":\"TGSCO Customer\",\"accountNumber\":\"\",\"confirmAccountNumber\":\"\",\"ifscCode\":\"\",\"confirmIfscCode\":\"\",\"bankName\":\"\",\"branchName\":\"\",\"accountType\":\"\",\"label\":\"Primary UPI\",\"isDefault\":true}"
@@ -4756,7 +4626,7 @@
                   }
                 ],
                 "url": "{{base_url}}/api/v1/refund-methods",
-                "description": "Refund method CRUD workflow. Use refundMethodId for COD return requests."
+                "description": "Refund method CRUD workflow. Use refundMethodId for manual return refunds."
               }
             },
             {
@@ -4774,7 +4644,7 @@
                   }
                 ],
                 "url": "{{base_url}}/api/v1/refund-methods/{{refund_method_id}}",
-                "description": "Refund method CRUD workflow. Use refundMethodId for COD return requests."
+                "description": "Refund method CRUD workflow. Use refundMethodId for manual return refunds."
               }
             },
             {
@@ -4792,7 +4662,7 @@
                   }
                 ],
                 "url": "{{base_url}}/api/v1/refund-methods/{{refund_method_id}}",
-                "description": "Refund method CRUD workflow. Use refundMethodId for COD return requests.",
+                "description": "Refund method CRUD workflow. Use refundMethodId for manual return refunds.",
                 "body": {
                   "mode": "raw",
                   "raw": "{\"method\":\"bank_transfer\",\"upiId\":\"\",\"confirmUpiId\":\"\",\"accountHolderName\":\"TGSCO Customer\",\"accountNumber\":\"123456789012\",\"confirmAccountNumber\":\"123456789012\",\"ifscCode\":\"HDFC0001234\",\"confirmIfscCode\":\"HDFC0001234\",\"bankName\":\"HDFC Bank\",\"branchName\":\"Main Branch\",\"accountType\":\"savings\",\"label\":\"Primary Bank Account\",\"isDefault\":true}"
@@ -4814,7 +4684,7 @@
                   }
                 ],
                 "url": "{{base_url}}/api/v1/refund-methods/{{refund_method_id}}",
-                "description": "Refund method CRUD workflow. Use refundMethodId for COD return requests."
+                "description": "Refund method CRUD workflow. Use refundMethodId for manual return refunds."
               }
             }
           ]
@@ -5260,7 +5130,7 @@
       "name": "Payment Webhooks",
       "item": [
         {
-          "name": "Razorpay Payment Webhook",
+          "name": "CoFee Payment Webhook",
           "request": {
             "method": "POST",
             "header": [
@@ -5270,21 +5140,21 @@
                 "type": "text"
               },
               {
-                "key": "X-Razorpay-Signature",
-                "value": "{{razorpay_signature}}",
+                "key": "x-cofee-webhook-secret",
+                "value": "{{cofee_webhook_secret}}",
                 "type": "text"
               }
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"event\": \"payment.captured\",\n  \"payload\": {}\n}",
+              "raw": "{\n  \"event_name\": \"payment-order.paid\",\n  \"data\": {\n    \"amount\": \"1000\",\n    \"total_amount\": \"1000\",\n    \"currency\": \"INR\",\n    \"merchant_order_id\": \"{{order_number}}\",\n    \"order_id\": \"{{cofee_order_id}}\",\n    \"order_status\": \"success\",\n    \"payment_status\": \"success\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
                 }
               }
             },
-            "url": "{{base_url}}/api/v1/checkout/payments/razorpay/webhook"
+            "url": "{{base_url}}/api/v1/checkout/payments/cofee/webhook"
           }
         }
       ]

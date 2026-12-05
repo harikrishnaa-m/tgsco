@@ -6,6 +6,7 @@ import {
   productQuerySchema,
   productFilterQuerySchema,
   productSchema,
+  productSearchQuerySchema,
 } from './catalog.validation.js';
 import {
   getPublicProduct,
@@ -27,6 +28,7 @@ import {
   saveGroup,
   saveProduct,
   saveBulkProducts,
+  searchProducts,
 } from './catalog.service.js';
 
 export async function getCategories(req, res) {
@@ -152,4 +154,11 @@ export async function updateProduct(req, res) {
 export async function deleteProduct(req, res) {
   await removeProduct(req.params.id);
   res.json({ success: true, data: { message: 'The product was deleted successfully.' } });
+}
+
+export async function getProductSearch(req, res) {
+  res.json({
+    success: true,
+    data: await searchProducts(productSearchQuerySchema.parse(req.query)),
+  });
 }

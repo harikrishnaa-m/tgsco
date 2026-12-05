@@ -1,18 +1,18 @@
 import crypto from 'node:crypto';
 
 import { env } from '../../config/env.js';
-import { logger } from '../../config/logger.js';
 import { Address } from '../../models/address.model.js';
 import { Cart } from '../../models/cart.model.js';
 import { CatalogProduct } from '../../models/catalog-product.model.js';
 import { Order } from '../../models/order.model.js';
-import { Return } from '../../models/return.model.js';
+import { User } from '../../models/user.model.js';
 import {
   ChargeSettings,
   InvoiceSettings,
   OrderPolicySettings,
 } from '../../models/settings.model.js';
 import { AppError } from '../../errors/app-error.js';
+import { logger } from '../../config/logger.js';
 import { getMerchantBulkTier, getUnitPrice } from '../catalog/catalog-pricing.js';
 import { notifyAdmins, notifyOrderOwner } from '../notifications/notifications.service.js';
 
@@ -39,10 +39,61 @@ function snapshotAddress(address) {
 }
 
 function toOrderResponse(order, payment) {
+  const value = order.toObject();
+  const paymentData =
+    payment ||
+    (value.paymentMethod === 'cofee' && value.cofeeOrderId && value.cofeePaymentLink
+      ? {
+          orderId: value.cofeeOrderId,
+          paymentLink: value.cofeePaymentLink,
+          amount: value.grandTotal,
+          currency: value.currency,
+        }
+      : undefined);
   return {
-    ...order.toObject(),
-    payment: payment || undefined,
+    ...value,
+    payment: paymentData,
   };
+}
+
+function sanitizeCofeeDiagnostic(value, depth = 0) {
+  if (depth > 3) return undefined;
+  if (typeof value === 'string') return value.slice(0, 500);
+  if (typeof value === 'number' || typeof value === 'boolean') return value;
+  if (Array.isArray(value)) {
+    return value.slice(0, 10).map((item) => sanitizeCofeeDiagnostic(item, depth + 1));
+  }
+  if (!value || typeof value !== 'object') return undefined;
+
+  const allowedFields = ['code', 'field', 'path', 'message', 'reason', 'type'];
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => allowedFields.includes(key))
+      .map(([key, item]) => [key, sanitizeCofeeDiagnostic(item, depth + 1)]),
+  );
+}
+
+function sanitizeCofeeResponse(value, key = '', depth = 0) {
+  if (
+    /authorization|api.?key|token|secret|password|email|mobile|phone|customer|payment.?link|redirect.?url|name|account|card|bank|upi|value|debug|internal/i.test(
+      key,
+    )
+  ) {
+    return '[REDACTED]';
+  }
+  if (depth > 6) return '[TRUNCATED]';
+  if (typeof value === 'string') return value.slice(0, 1000);
+  if (typeof value === 'number' || typeof value === 'boolean' || value === null) return value;
+  if (Array.isArray(value)) {
+    return value.slice(0, 50).map((item) => sanitizeCofeeResponse(item, '', depth + 1));
+  }
+  if (!value || typeof value !== 'object') return undefined;
+  return Object.fromEntries(
+    Object.entries(value).map(([field, item]) => [
+      field,
+      sanitizeCofeeResponse(item, field, depth + 1),
+    ]),
+  );
 }
 
 async function calculateChargesUnsafe(subtotal, paymentMethod, destinationState, sellerState) {
@@ -175,7 +226,7 @@ async function loadCheckoutData(user) {
 
 export async function getCheckoutSummary(user) {
   const { items, warnings, currency, subtotal } = await loadCheckoutData(user);
-  const charges = await calculateCharges(subtotal, 'razorpay');
+  const charges = await calculateCharges(subtotal, 'cofee');
   return {
     items: items.map((item) => ({
       productId: item.product._id,
@@ -259,34 +310,117 @@ async function consumeReservations(order) {
   }
 }
 
-async function createRazorpayOrder(order) {
-  if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
-    throw new AppError('Online payment is not configured.', {
+async function createCofeePaymentOrder(order) {
+  if (!env.COFEE_API_KEY || !env.COFEE_BRANCH_ID) {
+    throw new AppError('CoFee online payment is not configured.', {
       statusCode: 503,
       code: 'PAYMENT_PROVIDER_NOT_CONFIGURED',
     });
   }
-  const response = await fetch('https://api.razorpay.com/v1/orders', {
-    method: 'POST',
-    headers: {
-      Authorization: `Basic ${Buffer.from(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`).toString('base64')}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      amount: Math.round(order.grandTotal * 100),
-      currency: order.currency,
-      receipt: order.orderNumber,
-      notes: { internalOrderId: order._id.toString() },
-    }),
-  });
-  if (!response.ok) {
-    throw new AppError('The online payment order could not be created.', {
+  const customer = await User.findById(order.user).select('email').lean();
+  const mobile = order.shippingAddress.mobile.replace(/[\s-]/g, '');
+  const cofeeMobile = /^\d{10}$/.test(mobile) ? `+91${mobile}` : mobile;
+  let response;
+  try {
+    response = await fetch(`${env.COFEE_API_BASE_URL.replace(/\/+$/, '')}/v2/payment-order`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'x-api-key': env.COFEE_API_KEY,
+      },
+      body: JSON.stringify({
+        amount: Math.round(order.grandTotal * 100) / 100,
+        branch_id: env.COFEE_BRANCH_ID,
+        ...(env.COFEE_GROUP_ID ? { group_id: env.COFEE_GROUP_ID } : {}),
+        currency: order.currency,
+        customer_details: {
+          customer_reference_id: String(order.user),
+          ...(customer?.email ? { email: customer.email } : {}),
+          mobile: cofeeMobile,
+          name: order.shippingAddress.recipientName,
+        },
+        hide_review_page: false,
+        merchant_order_id: order.orderNumber,
+        notify_customer: false,
+        order_purpose: `TGSCO e-commerce order ${order.orderNumber}`.slice(0, 30),
+        order_tags: { internalOrderId: String(order._id) },
+        preferred_payment_method: 'upi',
+        send_receipt_to_customer: false,
+        ...(env.COFEE_REDIRECT_URL ? { redirect_url: env.COFEE_REDIRECT_URL } : {}),
+      }),
+    });
+  } catch {
+    throw new AppError('CoFee could not be reached to create the payment order.', {
       statusCode: 502,
-      code: 'PAYMENT_PROVIDER_ERROR',
-      details: await response.text(),
+      code: 'PAYMENT_PROVIDER_UNAVAILABLE',
     });
   }
-  return response.json();
+
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new AppError('CoFee returned an unreadable payment-order response.', {
+      statusCode: 502,
+      code: 'PAYMENT_PROVIDER_ERROR',
+    });
+  }
+  if (
+    !payload ||
+    typeof payload !== 'object' ||
+    !response.ok ||
+    payload.status !== 'SUCCESS' ||
+    !payload.data
+  ) {
+    const providerError = payload?.error && typeof payload.error === 'object' ? payload.error : {};
+    const providerMeta = payload?.meta && typeof payload.meta === 'object' ? payload.meta : {};
+    const validationDetails =
+      providerError.details ||
+      providerError.errors ||
+      providerError.validation_errors ||
+      providerError.validationErrors ||
+      (Array.isArray(payload.data) ? payload.data : undefined) ||
+      providerMeta.validation_errors ||
+      providerMeta.validationErrors ||
+      providerMeta.errors;
+    const providerRequestId =
+      response.headers?.get?.('x-request-id') ||
+      response.headers?.get?.('request-id') ||
+      providerMeta.request_id ||
+      providerMeta.requestId ||
+      providerMeta.trace_id ||
+      providerMeta.traceId;
+    const details = {
+      providerStatus: response.status,
+      providerCode: providerError.code,
+      providerMessage: providerError.message,
+      providerRequestId,
+      providerErrorFields: Object.keys(providerError),
+      providerMetaFields: Object.keys(providerMeta),
+      providerValidationDetails: sanitizeCofeeDiagnostic(validationDetails),
+    };
+    logger.error(
+      {
+        cofeeStage: 'payment_order_create',
+        ...details,
+        providerResponse: sanitizeCofeeResponse(payload),
+      },
+      'CoFee rejected payment-order request',
+    );
+    throw new AppError('CoFee could not create the payment order.', {
+      statusCode: 502,
+      code: 'PAYMENT_PROVIDER_ERROR',
+      details,
+    });
+  }
+  if (!payload.data.order_id || !payload.data.payment_link) {
+    throw new AppError('CoFee returned an incomplete payment-order response.', {
+      statusCode: 502,
+      code: 'PAYMENT_PROVIDER_ERROR',
+    });
+  }
+  return payload.data;
 }
 
 export async function createOrder(user, input, idempotencyKey) {
@@ -308,8 +442,8 @@ export async function createOrder(user, input, idempotencyKey) {
       details: warnings,
     });
   }
-  if (input.paymentMethod === 'razorpay' && currency !== 'INR') {
-    throw new AppError('Razorpay checkout currently supports INR orders only.', {
+  if (input.paymentMethod === 'cofee' && currency !== 'INR') {
+    throw new AppError('CoFee checkout currently supports INR orders only.', {
       statusCode: 409,
       code: 'UNSUPPORTED_PAYMENT_CURRENCY',
     });
@@ -375,7 +509,7 @@ export async function createOrder(user, input, idempotencyKey) {
     orderStatus: input.paymentMethod === 'cod' ? 'confirmed' : 'pending_payment',
     paymentStatus: input.paymentMethod === 'cod' ? 'pending' : 'created',
     reservationExpiresAt:
-      input.paymentMethod === 'razorpay'
+      input.paymentMethod === 'cofee'
         ? new Date(Date.now() + env.PAYMENT_RESERVATION_MINUTES * 60 * 1000)
         : undefined,
     reservations,
@@ -386,15 +520,16 @@ export async function createOrder(user, input, idempotencyKey) {
     if (input.paymentMethod === 'cod') {
       await Cart.updateOne({ user: user.sub }, { $set: { items: [] } });
     } else {
-      const razorpayOrder = await createRazorpayOrder(order);
-      order.razorpayOrderId = razorpayOrder.id;
+      const cofeeOrder = await createCofeePaymentOrder(order);
+      order.cofeeOrderId = cofeeOrder.order_id;
+      order.cofeePaymentLink = cofeeOrder.payment_link;
       await order.save();
       await Cart.updateOne({ user: user.sub }, { $set: { items: [] } });
       payment = {
-        keyId: env.RAZORPAY_KEY_ID,
-        orderId: razorpayOrder.id,
-        amount: razorpayOrder.amount,
-        currency: razorpayOrder.currency,
+        orderId: cofeeOrder.order_id,
+        paymentLink: cofeeOrder.payment_link,
+        amount: order.grandTotal,
+        currency: order.currency,
       };
     }
   } catch (error) {
@@ -428,533 +563,124 @@ export async function createOrder(user, input, idempotencyKey) {
   return toOrderResponse(order, payment);
 }
 
-export async function verifyRazorpayPayment(user, input) {
-  const order = await Order.findOne({ _id: input.orderId, user: user.sub });
-  if (!order || order.razorpayOrderId !== input.razorpayOrderId) {
-    throw new AppError('The payment order was not found.', {
-      statusCode: 404,
-      code: 'ORDER_NOT_FOUND',
-    });
-  }
-  const signature = crypto
-    .createHmac('sha256', env.RAZORPAY_KEY_SECRET || '')
-    .update(`${input.razorpayOrderId}|${input.razorpayPaymentId}`)
-    .digest('hex');
-  if (signature !== input.razorpaySignature) {
-    throw new AppError('The payment signature is invalid.', {
-      statusCode: 400,
-      code: 'INVALID_PAYMENT_SIGNATURE',
-    });
-  }
-  order.razorpayPaymentId = input.razorpayPaymentId;
-  const paymentAuthorized = order.paymentStatus === 'created';
-  if (paymentAuthorized) order.paymentStatus = 'authorized';
-  await order.save();
-  if (paymentAuthorized) {
-    await notifyOrderOwner(order, {
-      type: 'payment.authorized',
-      title: 'Payment authorized',
-      message: `Payment for order ${order.orderNumber} is being confirmed.`,
-      data: { orderId: order._id.toString(), orderNumber: order.orderNumber },
-      eventKey: `payment-authorized:${order._id}`,
-    });
-  }
-  return toOrderResponse(order);
-}
-
-function refundAmountInProgress(order) {
-  return (order.refunds || [])
-    .filter((refund) => refund.status !== 'failed')
-    .reduce((total, refund) => total + refund.amount, 0);
-}
-
-async function updateRefundFromProvider(order, entity, fallbackStatus) {
-  const amount = Number(entity.amount || 0) / 100;
-  const status = entity.status || fallbackStatus;
-  const existing = order.refunds.find((refund) => refund.refundId === entity.id);
-  const values = {
-    refundId: entity.id,
-    paymentId: entity.payment_id || order.razorpayPaymentId,
-    amount,
-    currency: entity.currency || order.currency,
-    status: ['processed', 'refunded', 'failed', 'created', 'pending'].includes(status)
-      ? status
-      : fallbackStatus,
-    createdAt: entity.created_at ? new Date(entity.created_at * 1000) : existing?.createdAt,
-    processedAt: entity.processed_at
-      ? new Date(entity.processed_at * 1000)
-      : status === 'processed'
-        ? existing?.processedAt || new Date()
-        : existing?.processedAt,
-    notes: entity.notes || existing?.notes || {},
-    returnId: entity.notes?.returnId || existing?.returnId,
-    failure:
-      status === 'failed'
-        ? {
-            reason: entity.error_reason || entity.failure_reason,
-            description: entity.error_description || entity.failure_description,
-            code: entity.error_code,
-          }
-        : null,
-  };
-  if (existing) Object.assign(existing, values);
-  else order.refunds.push(values);
-  order.refundedAmount = refundAmountInProgress(order);
-  const fullyRefunded = order.refundedAmount >= order.grandTotal;
-  const refundProcessed = ['processed', 'refunded'].includes(status);
-  if (fullyRefunded && refundProcessed) {
-    // Keep the local terminal refund/payment state stable across a later
-    // reconciliation response that still reports Razorpay's "processed".
-    values.status = 'refunded';
-    order.paymentStatus = 'refunded';
-    order.orderStatus = 'refunded';
-  } else if (refundProcessed && order.paymentStatus !== 'refunded') {
-    order.paymentStatus = 'captured';
-  }
-  order.refund = values;
-  if (values.returnId && refundProcessed) {
-    const item = await Return.findById(values.returnId);
-    if (item && ['refund_pending', 'approved_for_refund', 'refunded'].includes(item.status)) {
-      item.status = 'completed';
-      item.timeline.push({ status: 'completed', message: 'Refund processed', at: new Date() });
-      item.timeline.push({ status: 'completed', message: 'Return completed', at: new Date() });
-      await item.save();
-      order.returnStatus = 'completed';
-      order.timeline.push({ type: 'return', message: 'Refund processed' });
-      order.timeline.push({ type: 'return', message: 'Return completed' });
-    }
-  }
-}
-
-export async function initiateRazorpayRefund(order, input, idempotencyKey) {
-  if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
-    throw new AppError('Razorpay refunds are not configured.', {
-      statusCode: 503,
-      code: 'REFUND_PROVIDER_NOT_CONFIGURED',
-    });
-  }
-  if (
-    order.paymentMethod !== 'razorpay' ||
-    order.paymentStatus !== 'captured' ||
-    !order.razorpayPaymentId
-  ) {
-    throw new AppError('A refund can only be created for a captured Razorpay payment.', {
-      statusCode: 409,
-      code: 'REFUND_PAYMENT_NOT_CAPTURED',
-    });
-  }
-  if (idempotencyKey) {
-    const existing = order.refunds.find((refund) => refund.idempotencyKey === idempotencyKey);
-    if (existing) return existing;
-  }
-  const available = order.grandTotal - refundAmountInProgress(order);
-  if (input.amount > available) {
-    throw new AppError(
-      'The refund amount exceeds the captured amount still available for refund.',
-      {
-        statusCode: 409,
-        code: 'REFUND_AMOUNT_EXCEEDED',
-        details: {
-          capturedAmount: order.grandTotal,
-          alreadyRefunded: refundAmountInProgress(order),
-          availableAmount: available,
-        },
-      },
-    );
-  }
-  const headers = {
-    Authorization: `Basic ${Buffer.from(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`).toString('base64')}`,
-    'Content-Type': 'application/json',
-  };
-  if (idempotencyKey) headers['X-Razorpay-Idempotency'] = idempotencyKey;
-  let response;
-  try {
-    response = await fetch(
-      `https://api.razorpay.com/v1/payments/${order.razorpayPaymentId}/refund`,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          amount: Math.round(input.amount * 100),
-          notes: input.notes,
-          receipt: order.orderNumber,
-        }),
-      },
-    );
-  } catch {
-    throw new AppError('Razorpay could not be reached to create the refund. Try again later.', {
-      statusCode: 502,
-      code: 'REFUND_PROVIDER_UNAVAILABLE',
-    });
-  }
-  if (!response.ok) {
-    throw new AppError('Razorpay could not create the refund. Verify the payment and try again.', {
-      statusCode: response.status === 400 ? 400 : 502,
-      code: 'REFUND_PROVIDER_ERROR',
-    });
-  }
-  let entity;
-  try {
-    entity = await response.json();
-  } catch {
-    throw new AppError('Razorpay returned an unreadable refund response.', {
-      statusCode: 502,
-      code: 'REFUND_PROVIDER_ERROR',
-    });
-  }
-  await updateRefundFromProvider(
-    order,
-    { ...entity, notes: input.notes },
-    entity.status || 'created',
-  );
-  const latest = order.refunds[order.refunds.length - 1];
-  latest.reason = input.reason;
-  latest.notes = input.notes || {};
-  latest.idempotencyKey = idempotencyKey;
-  await order.save();
-  await notifyOrderOwner(order, {
-    type: 'payment.refund_updated',
-    title: 'Refund initiated',
-    message: `A refund for order ${order.orderNumber} has been initiated.`,
-    data: {
-      orderId: order._id.toString(),
-      orderNumber: order.orderNumber,
-      refundId: latest.refundId,
-      amount: latest.amount,
-      status: latest.status,
-    },
-    eventKey: `refund-initiated:${latest.refundId || idempotencyKey}`,
-  });
-  return latest;
-}
-
-export async function reconcileRazorpayRefund(order, refundId) {
-  const local = order.refunds.find((refund) => refund.refundId === refundId);
-  if (!local)
-    throw new AppError('The refund does not belong to this order.', {
-      statusCode: 404,
-      code: 'REFUND_NOT_FOUND',
-    });
-  if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
-    throw new AppError('Razorpay refunds are not configured.', {
-      statusCode: 503,
-      code: 'REFUND_PROVIDER_NOT_CONFIGURED',
-    });
-  }
-  let response;
-  try {
-    response = await fetch(`https://api.razorpay.com/v1/refunds/${refundId}`, {
-      headers: {
-        Authorization: `Basic ${Buffer.from(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`).toString('base64')}`,
-      },
-    });
-  } catch {
-    throw new AppError('Razorpay could not be reached to verify the refund. Try again later.', {
-      statusCode: 502,
-      code: 'REFUND_PROVIDER_UNAVAILABLE',
-    });
-  }
-  if (!response.ok)
-    throw new AppError('Razorpay could not verify this refund. Try again later.', {
-      statusCode: response.status === 404 ? 404 : 502,
-      code: response.status === 404 ? 'REFUND_NOT_FOUND_AT_PROVIDER' : 'REFUND_PROVIDER_ERROR',
-    });
-  let entity;
-  try {
-    entity = await response.json();
-  } catch {
-    throw new AppError('Razorpay returned an unreadable refund response.', {
-      statusCode: 502,
-      code: 'REFUND_PROVIDER_ERROR',
-    });
-  }
-  await updateRefundFromProvider(order, entity, entity.status || local.status);
-  await order.save();
-  const refund = order.refunds.find((item) => item.refundId === refundId);
-  await notifyOrderOwner(order, {
-    type: `payment.refund_${refund.status}`,
-    title: 'Refund status updated',
-    message: `The refund for order ${order.orderNumber} is ${refund.status}.`,
-    data: {
-      orderId: order._id.toString(),
-      orderNumber: order.orderNumber,
-      refundId,
-      amount: refund.amount,
-      status: refund.status,
-    },
-    eventKey: `refund-status:${refundId}:${refund.status}`,
-  });
-  return refund;
-}
-
-export async function handleRazorpayWebhook(rawBody, signature) {
-  logger.info(
-    {
-      webhook: 'razorpay',
-      stage: 'received',
-      hasBody: Boolean(rawBody),
-      hasSignature: Boolean(signature),
-    },
-    'Razorpay webhook received',
-  );
-  if (!env.RAZORPAY_WEBHOOK_SECRET || !rawBody || !signature) {
-    logger.warn(
-      {
-        webhook: 'razorpay',
-        stage: 'verification_failed',
-        reason: 'missing_configuration_or_request_data',
-        hasBody: Boolean(rawBody),
-        hasSignature: Boolean(signature),
-        hasWebhookSecret: Boolean(env.RAZORPAY_WEBHOOK_SECRET),
-      },
-      'Razorpay webhook rejected',
-    );
-    throw new AppError('The payment webhook could not be verified.', {
+export async function handleCofeeWebhook(payload, verificationValue) {
+  const expectedValue = env.COFEE_WEBHOOK_SECRET;
+  if (!expectedValue || !verificationValue) {
+    throw new AppError('The CoFee webhook could not be verified.', {
       statusCode: 400,
       code: 'INVALID_WEBHOOK',
     });
   }
-  const expected = crypto
-    .createHmac('sha256', env.RAZORPAY_WEBHOOK_SECRET)
-    .update(rawBody)
-    .digest('hex');
-  if (expected !== signature) {
-    logger.warn(
-      {
-        webhook: 'razorpay',
-        stage: 'verification_failed',
-        reason: 'signature_mismatch',
-      },
-      'Razorpay webhook signature verification failed',
-    );
-    throw new AppError('The payment webhook signature is invalid.', {
+  const expected = Buffer.from(expectedValue);
+  const received = Buffer.from(verificationValue);
+  if (expected.length !== received.length || !crypto.timingSafeEqual(expected, received)) {
+    throw new AppError('The CoFee webhook verification value is invalid.', {
       statusCode: 400,
       code: 'INVALID_WEBHOOK_SIGNATURE',
     });
   }
-  let event;
-  try {
-    event = JSON.parse(rawBody.toString('utf8'));
-  } catch (error) {
-    logger.error(
-      {
-        err: error,
-        webhook: 'razorpay',
-        stage: 'parse_failed',
-      },
-      'Razorpay webhook payload could not be parsed',
-    );
-    throw new AppError('The payment webhook payload is not valid JSON.', {
+  if (!payload || typeof payload !== 'object' || !payload.data) {
+    throw new AppError('The CoFee webhook payload is invalid.', {
       statusCode: 400,
       code: 'INVALID_WEBHOOK_PAYLOAD',
     });
   }
-  logger.info(
-    {
-      webhook: 'razorpay',
-      stage: 'parsed',
-      eventId: event.id,
-      eventType: event.event,
-    },
-    'Razorpay webhook event parsed',
-  );
-  const eventKey =
-    typeof event.id === 'string' && event.id
-      ? event.id
-      : crypto.createHash('sha256').update(rawBody).digest('hex');
-  const entity = event.payload?.payment?.entity || event.payload?.order?.entity;
-  const refundEntity = event.payload?.refund?.entity;
-  const razorpayOrderId = entity?.order_id || entity?.id;
-  const order = refundEntity?.payment_id
-    ? await Order.findOne({ razorpayPaymentId: refundEntity.payment_id })
-    : await Order.findOne({ razorpayOrderId });
-  if (!order) {
-    logger.warn(
-      {
-        webhook: 'razorpay',
-        stage: 'order_not_found',
-        eventId: eventKey,
-        eventType: event.event,
-        razorpayOrderId,
-        razorpayPaymentId: refundEntity?.payment_id,
-        razorpayRefundId: refundEntity?.id,
-      },
-      'Razorpay webhook could not be linked to an order',
-    );
-    return { received: true };
-  }
-  if (order.processedWebhookEvents.includes(eventKey)) {
-    logger.info(
-      {
-        webhook: 'razorpay',
-        stage: 'duplicate',
-        eventId: eventKey,
-        eventType: event.event,
-        orderId: order._id,
-      },
-      'Duplicate Razorpay webhook ignored',
-    );
-    return { received: true };
-  }
-  logger.info(
-    {
-      webhook: 'razorpay',
-      stage: 'processing',
-      eventId: eventKey,
-      eventType: event.event,
-      orderId: order._id,
-      orderNumber: order.orderNumber,
-      razorpayOrderId,
-      razorpayPaymentId: refundEntity?.payment_id || order.razorpayPaymentId,
-      razorpayRefundId: refundEntity?.id,
-    },
-    'Processing Razorpay webhook event',
-  );
-  const previousPaymentStatus = order.paymentStatus;
-  if (event.event === 'payment.authorized') {
-    const payment = event.payload?.payment?.entity;
-    if (payment?.id) order.razorpayPaymentId = payment.id;
-    if (order.paymentStatus === 'created') order.paymentStatus = 'authorized';
-  } else if (['payment.captured', 'order.paid'].includes(event.event)) {
-    await consumeReservations(order);
-    order.paymentStatus = 'captured';
-    order.orderStatus = 'confirmed';
-    order.razorpayPaymentId = order.razorpayPaymentId || event.payload?.payment?.entity?.id;
-    await Cart.updateOne({ user: order.user }, { $set: { items: [] } });
-  } else if (
-    event.event === 'payment.failed' &&
-    !['captured', 'refunded'].includes(order.paymentStatus)
+
+  const { event_name: eventName, data } = payload;
+  const isFullPayment =
+    eventName === 'payment-order.paid' ||
+    (eventName === 'payment-order.partially-paid' && data.order_status === 'success');
+  if (!isFullPayment) return { received: true };
+  if (
+    !data.merchant_order_id ||
+    data.payment_status !== 'success' ||
+    data.order_status !== 'success'
   ) {
+    throw new AppError('The CoFee payment event is incomplete or unsuccessful.', {
+      statusCode: 400,
+      code: 'INVALID_PAYMENT_EVENT',
+    });
+  }
+
+  const order = await Order.findOne({ orderNumber: data.merchant_order_id });
+  if (!order) return { received: true };
+  if (order.paymentMethod !== 'cofee') return { received: true };
+  if (order.cofeeOrderId && data.order_id && order.cofeeOrderId !== data.order_id) {
+    throw new AppError('The CoFee payment order does not match the merchant order.', {
+      statusCode: 400,
+      code: 'PAYMENT_ORDER_MISMATCH',
+    });
+  }
+  const paidAmount = Number(data.total_amount ?? data.amount);
+  if (
+    !Number.isFinite(paidAmount) ||
+    Math.round(paidAmount * 100) !== Math.round(order.grandTotal * 100) ||
+    String(data.currency || '').toUpperCase() !== order.currency.toUpperCase()
+  ) {
+    throw new AppError('The CoFee payment amount or currency does not match the order.', {
+      statusCode: 400,
+      code: 'PAYMENT_AMOUNT_MISMATCH',
+    });
+  }
+
+  const eventKey = `cofee-payment-complete:${data.order_id || data.merchant_order_id}`;
+  if (order.processedWebhookEvents.includes(eventKey)) return { received: true };
+  const previousPaymentStatus = order.paymentStatus;
+  order.cofeeOrderId = order.cofeeOrderId || data.order_id;
+  order.paymentStatus = 'captured';
+
+  const canFulfill =
+    order.orderStatus === 'pending_payment' &&
+    order.reservations.some((reservation) => reservation.status === 'active') &&
+    (!order.reservationExpiresAt || order.reservationExpiresAt >= new Date());
+  if (canFulfill) {
+    await consumeReservations(order);
+    order.orderStatus = 'confirmed';
+    await Cart.updateOne({ user: order.user }, { $set: { items: [] } });
+  } else {
     await releaseReservations(order.reservations);
     order.reservations.forEach((reservation) => {
-      reservation.status = 'released';
+      if (reservation.status === 'active') reservation.status = 'released';
     });
-    order.paymentStatus = 'failed';
-    order.orderStatus = 'cancelled';
-  } else if (
-    [
-      'refund.created',
-      'refund.processed',
-      'refund.failed',
-      'refund.updated',
-      'refund.speed_changed',
-    ].includes(event.event) &&
-    refundEntity
-  ) {
-    await updateRefundFromProvider(
-      order,
-      refundEntity,
-      event.event === 'refund.failed'
-        ? 'failed'
-        : event.event === 'refund.processed'
-          ? 'processed'
-          : 'created',
-    );
+    if (!['cancelled', 'refunded'].includes(order.orderStatus)) order.orderStatus = 'cancelled';
+    order.refund = {
+      status: 'manual_pending',
+      amount: order.grandTotal,
+      reason: 'payment_received_after_order_cancellation_or_expiry',
+    };
   }
   order.processedWebhookEvents.push(eventKey);
   await order.save();
-  if (event.event === 'payment.authorized' && previousPaymentStatus === 'created') {
-    await notifyOrderOwner(order, {
-      type: 'payment.authorized',
-      title: 'Payment authorized',
-      message: `Payment for order ${order.orderNumber} is being confirmed.`,
-      data: { orderId: order._id.toString(), orderNumber: order.orderNumber },
-      eventKey: `payment-authorized:${order._id}`,
-    });
-  } else if (
-    ['payment.captured', 'order.paid'].includes(event.event) &&
-    previousPaymentStatus !== 'captured'
-  ) {
-    const notification = {
-      type: 'payment.captured',
-      title: 'Payment successful',
-      message: `Payment for order ${order.orderNumber} was successful.`,
-      data: {
-        orderId: order._id.toString(),
-        orderNumber: order.orderNumber,
-        paymentStatus: order.paymentStatus,
-        orderStatus: order.orderStatus,
-      },
-      eventKey: `payment-captured:${order._id}`,
-    };
-    await notifyOrderOwner(order, notification);
-  } else if (
-    event.event === 'payment.failed' &&
-    order.paymentStatus === 'failed' &&
-    previousPaymentStatus !== 'failed'
-  ) {
-    const notification = {
-      type: 'payment.failed',
-      title: 'Payment failed',
-      message: `Payment for order ${order.orderNumber} failed. You can try placing the order again.`,
-      data: { orderId: order._id.toString(), orderNumber: order.orderNumber },
-      eventKey: `payment-failed:${order._id}`,
-    };
-    await Promise.all([notifyOrderOwner(order, notification), notifyAdmins(notification)]);
-  }
-  if (
-    refundEntity &&
-    [
-      'refund.created',
-      'refund.processed',
-      'refund.failed',
-      'refund.updated',
-      'refund.speed_changed',
-    ].includes(event.event)
-  ) {
-    const refund = order.refunds.find((item) => item.refundId === refundEntity.id);
-    if (refund) {
-      const notification = {
-        type: `payment.refund_${refund.status}`,
-        title: refund.status === 'failed' ? 'Refund failed' : 'Refund status updated',
-        message: `The refund for order ${order.orderNumber} is ${refund.status}.`,
-        data: {
-          orderId: order._id.toString(),
-          orderNumber: order.orderNumber,
-          refundId: refund.refundId,
-          amount: refund.amount,
-          status: refund.status,
-        },
-        eventKey: `refund-status:${refund.refundId}:${refund.status}`,
-      };
-      await notifyOrderOwner(order, notification);
-      if (refund.status === 'failed') await notifyAdmins(notification);
-      if (refund.returnId && ['processed', 'refunded'].includes(refund.status)) {
-        await notifyOrderOwner(order, {
-          type: 'return.completed',
-          title: 'Return completed',
-          message: `The refund for your return on order ${order.orderNumber} has been processed.`,
-          data: {
-            orderId: order._id.toString(),
-            orderNumber: order.orderNumber,
-            returnId: refund.returnId.toString(),
-            refundId: refund.refundId,
-          },
-          eventKey: `return-completed:${refund.returnId}`,
-        });
-      }
-    }
-  }
-  logger.info(
-    {
-      webhook: 'razorpay',
-      stage: 'processed',
-      eventId: eventKey,
-      eventType: event.event,
-      orderId: order._id,
+
+  const notification = {
+    type: 'payment.captured',
+    title: 'Payment successful',
+    message: `Payment for order ${order.orderNumber} was successful.`,
+    data: {
+      orderId: order._id.toString(),
       orderNumber: order.orderNumber,
       paymentStatus: order.paymentStatus,
       orderStatus: order.orderStatus,
-      refundStatus: refundEntity?.status,
+      refundStatus: order.refund?.status,
     },
-    'Razorpay webhook processed successfully',
-  );
+    eventKey: `payment-captured:${order._id}`,
+  };
+  await notifyOrderOwner(order, notification);
+  if (order.refund?.status === 'manual_pending') {
+    await notifyAdmins({
+      ...notification,
+      title: 'Manual refund required',
+      message: `Payment for cancelled or expired order ${order.orderNumber} was received and needs a manual refund.`,
+    });
+  } else if (previousPaymentStatus !== 'captured') {
+    await notifyAdmins(notification);
+  }
   return { received: true };
 }
 
 export async function releaseExpiredReservations() {
   const expiredOrders = await Order.find({
-    paymentMethod: 'razorpay',
+    paymentMethod: { $in: ['cofee', 'razorpay'] },
     paymentStatus: { $in: ['created', 'authorized'] },
     reservationExpiresAt: { $lt: new Date() },
     'reservations.status': 'active',
@@ -1013,16 +739,12 @@ export async function cancelOrder(user, orderId, reason) {
     reservation.status = 'released';
   });
   order.orderStatus = 'cancelled';
-  if (order.paymentMethod === 'razorpay' && order.paymentStatus === 'captured') {
-    await initiateRazorpayRefund(
-      order,
-      {
-        amount: order.grandTotal,
-        reason: 'order_cancellation',
-        notes: { orderId: String(order._id) },
-      },
-      `cancel-${order._id}`,
-    );
+  if (order.paymentMethod !== 'cod' && order.paymentStatus === 'captured') {
+    order.refund = {
+      status: 'manual_pending',
+      amount: order.grandTotal,
+      reason: 'order_cancellation',
+    };
   } else if (order.paymentStatus !== 'captured') order.paymentStatus = 'failed';
   order.cancellation = { reason, customerReason: reason, by: user.sub, at: new Date() };
   order.timeline.push({

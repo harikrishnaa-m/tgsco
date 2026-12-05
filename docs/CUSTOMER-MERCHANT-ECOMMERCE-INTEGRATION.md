@@ -15,8 +15,8 @@ Those endpoints are out of scope for customer and merchant applications.
 Send `Authorization: Bearer <access-token>` and `Content-Type: application/json`.
 The token must represent a `customer` or `merchant`; admin tokens are rejected
 with `ECOMMERCE_USER_ACCESS_REQUIRED`. Amounts are decimal INR (or the product
-currency) values in API responses. Razorpay's `payment.amount` is the integer
-minor-unit amount (paise).
+currency) values in API responses. CoFee's `payment.amount` uses the major
+currency unit (for INR, rupees).
 
 Successful responses always have this envelope:
 
@@ -140,16 +140,14 @@ Customer and merchant accounts receive notifications for their own:
 
 - Account registration, profile updates, and password changes.
 - Order placement, order status changes, and cancellation.
-- Payment authorization, capture, or failure/expiry.
-- Refund initiation and provider refund status changes.
-- Return request, cancellation, each admin status transition, and completed
-  Razorpay return refund.
+- Payment capture or expiry.
+- Manual refund processing and status changes.
+- Return request, cancellation, and each admin status transition.
 
 Admin accounts receive notifications for:
 
 - New orders and customer/merchant return requests or cancellations.
-- Payment failures and expired payment attempts.
-- Razorpay refund failures.
+- Expired payment attempts and manual refunds requiring follow-up.
 - New contact inquiries.
 - Inventory crossing into low-stock or out-of-stock status, and inventory
   recovering above its low-stock threshold.
@@ -358,12 +356,10 @@ non-sensitive error code—never session tokens.
 `POST /api/v1/checkout/orders/:id/cancel` is available to the owning customer
 or merchant. Cancellation is allowed through the configured
 `cancellationAllowedUntil` status (default `shipped`). Active stock
-reservations are released. Captured Razorpay payments create a server-side
-refund and remain pending until the Razorpay webhook/reconciliation confirms
-the final payment and order status. When a linked Razorpay refund reaches
-`processed` (or the provider reports `refunded`), the return is completed
-automatically; no manual return PATCH is required. COD cancellations never
-call Razorpay and return a `manual_pending` refund record where money is due.
+reservations are released. A captured CoFee payment is not refunded through an
+API; cancellation records a `manual_pending` refund for admin follow-up. If a
+payment arrives after cancellation or reservation expiry, it is captured in
+the order record but the order remains cancelled and a manual refund is flagged.
 
 Returns use immutable order item snapshots:
 
@@ -705,7 +701,7 @@ Create an order with `POST /api/v1/checkout/orders`:
 
 `billingAddressId` is optional and defaults to shipping. IDs must be valid
 24-character IDs owned by the user. `paymentMethod` is exactly `cod` or
-`razorpay`. Send a unique `Idempotency-Key` header for every checkout attempt.
+`cofee`. Send a unique `Idempotency-Key` header for every checkout attempt.
 Repeating the same key for the same user returns the original order, preventing
 duplicate reservations/orders. The key is not a request-body field.
 
@@ -725,9 +721,9 @@ When an admin marks a COD order `delivered`, the backend marks
 `paymentStatus: "captured"` to record COD collection. Return eligibility still
 depends on the order being delivered and within the configured return window.
 
-### Razorpay response and timing
+### CoFee response and timing
 
-Razorpay supports INR only (`409 UNSUPPORTED_PAYMENT_CURRENCY`). The order is
+CoFee supports INR only (`409 UNSUPPORTED_PAYMENT_CURRENCY`). The order is
 created as `pending_payment`/`created`, stock is reserved for the configured
 payment window (15 minutes by default), and the response includes:
 
@@ -736,81 +732,58 @@ payment window (15 minutes by default), and the response includes:
   "success": true,
   "data": {
     "orderNumber": "TGS-1792994400000-4821",
-    "paymentMethod": "razorpay",
+    "paymentMethod": "cofee",
     "orderStatus": "pending_payment",
     "paymentStatus": "created",
     "grandTotal": 783.5,
     "currency": "INR",
-    "razorpayOrderId": "order_Rzp123",
+    "cofeeOrderId": "po_123456",
+    "cofeePaymentLink": "https://test.cofee.life/po_123456",
     "payment": {
-      "keyId": "rzp_test_abc",
-      "orderId": "order_Rzp123",
-      "amount": 78350,
+      "orderId": "po_123456",
+      "paymentLink": "https://test.cofee.life/po_123456",
+      "amount": 783.5,
       "currency": "INR"
     }
   }
 }
 ```
 
-Use `payment.orderId`, `payment.amount`, and `payment.currency` to launch the
-Razorpay Checkout SDK; never calculate or trust the amount in the browser.
-`PAYMENT_PROVIDER_NOT_CONFIGURED` is `503`, provider API failures are
-`502 PAYMENT_PROVIDER_ERROR`.
+Use `payment.paymentLink` to send the customer to CoFee’s hosted payment page.
+The amount is calculated by the server and is returned in rupees. Configure
+`COFEE_API_BASE_URL` to the sandbox (`https://partner-api.sandbox.cofee.life`)
+or production (`https://partner-api.cofee.life`) host, and provide
+`COFEE_API_KEY` and `COFEE_BRANCH_ID`. Set `COFEE_GROUP_ID` if required by the
+CoFee account. `COFEE_REDIRECT_URL` is optional.
+`PAYMENT_PROVIDER_NOT_CONFIGURED` is `503`; provider API failures return a
+payment-provider error.
 
-## Razorpay verification and webhook behavior
+## CoFee webhook behavior
 
-After the Razorpay SDK succeeds, call
-`POST /api/v1/checkout/payments/razorpay/verify`:
+CoFee calls the public endpoint
+`POST /api/v1/checkout/payments/cofee/webhook`; it does not require a bearer
+token. Configure a custom HTTP header in the CoFee dashboard. Its name must
+match `COFEE_WEBHOOK_HEADER_NAME` (default `x-cofee-webhook-secret`) and its
+value must match the server-side `COFEE_WEBHOOK_SECRET`. Keep the value secret.
+The server acknowledges valid events with
+`{ "success": true, "data": { "received": true } }`.
 
-```json
-{
-  "orderId": "66a000000000000000000401",
-  "razorpayOrderId": "order_Rzp123",
-  "razorpayPaymentId": "pay_Rzp456",
-  "razorpaySignature": "generated_signature"
-}
-```
+`payment-order.paid` confirms the order when `payment_status` and
+`order_status` are both `success`, and the amount/currency match the local
+order. It consumes reserved stock, sets `paymentStatus: captured` and
+`orderStatus: confirmed`, and clears the cart. A
+`payment-order.partially-paid` event is only treated as complete when its
+`order_status` is `success`; installment events for orders still in
+`processing` do not confirm checkout. Duplicate paid events are ignored using
+the CoFee order ID. Unknown merchant order IDs are acknowledged without changing
+an order.
 
-All four values are required strings (order IDs are 24-character IDs).
-The server checks ownership, that the Razorpay order matches, and the HMAC
-SHA-256 signature over `razorpayOrderId|razorpayPaymentId`. Invalid signatures
-return `400 INVALID_PAYMENT_SIGNATURE`; a mismatch/not-owned order is
-`404 ORDER_NOT_FOUND`. Successful verification stores the payment ID and
-returns the full order. Verification is a supplementary client-side
-confirmation step; it is not required for the payment webhook to update the
-order. It can mark a `created` payment as `authorized`, but it never downgrades
-an order that is already `captured`, `failed`, or `refunded`.
-
-**Public provider endpoint:** Razorpay calls
-`POST /api/v1/checkout/payments/razorpay/webhook`; it has no bearer token.
-The server requires the raw request body and `X-Razorpay-Signature`, validates
-the HMAC with `RAZORPAY_WEBHOOK_SECRET`, parses JSON, and returns
-`{ "success": true, "data": { "received": true } }`. Missing/invalid
-signature/body/configuration is `400 INVALID_WEBHOOK` or
-`INVALID_WEBHOOK_SIGNATURE`; invalid JSON is `400 INVALID_WEBHOOK_PAYLOAD`.
-Unknown orders are acknowledged with `received: true`.
-
-Handled customer-visible events:
-
-- `payment.authorized` stores the payment ID and marks a still-`created`
-  payment `authorized`. This does not confirm the order or consume stock.
-- `payment.captured` and `order.paid` consume reservations (decrementing
-  stock), set `paymentStatus: captured`, `orderStatus: confirmed`, save the
-  payment ID, and clear the cart.
-- `payment.failed` releases reservations and sets `paymentStatus: failed` and
-  `orderStatus: cancelled`.
-- `refund.created`, `refund.processed`, `refund.failed`, `refund.updated`, and
-  `refund.speed_changed` update the order's refund fields. This is the
-  provider-side status update for Razorpay refunds initiated by cancellation,
-  return processing, or admin action. A processed full refund updates payment
-  and order status to `refunded`; a linked return is completed when its refund
-  is processed.
-
-Webhook event IDs are persisted for deduplication. If a webhook payload has no
-event ID, the backend uses a SHA-256 hash of its raw body as the deduplication
-key. Duplicate deliveries are safely ignored.
-Expired `created`/`authorized` Razorpay reservations are released by the
-server's periodic job and the order becomes `failed`/`cancelled`.
+CoFee’s supplied event list does not include payment-failure notifications or
+a status-lookup endpoint. Unpaid reservations expire after
+`PAYMENT_RESERVATION_MINUTES` (15 by default). If a payment arrives after an
+order was cancelled or its reservation expired, it is recorded as captured,
+the order remains cancelled, and a `manual_pending` refund is flagged for
+admin follow-up.
 
 ## Orders
 
@@ -834,7 +807,7 @@ customer-visible schema is:
   `packingFee`, `codFee`, `taxBreakdown`, `appliedCharges[]`, `grandTotal`,
   `currency`;
 - payment/status: `paymentMethod`, `orderStatus`, `paymentStatus`,
-  `razorpayOrderId`, `razorpayPaymentId`, `reservationExpiresAt`;
+  `cofeeOrderId`, `cofeePaymentLink`, `reservationExpiresAt`;
 - fulfilment/audit: `reservations[]` (`productId`, `quantity`, `status`),
   `shipment`, `notes[]`, `timeline[]` (`type`, `message`, `by`, `createdAt`),
   `cancellation`, `sellerSnapshot`, `invoiceSnapshot`, `invoiceNumber`,
@@ -845,11 +818,14 @@ customer-visible schema is:
 `taxBreakdown` entries contain `code`, `name`, `taxableAmount`, `taxRate`,
 `taxAmount`, `cgst`, `sgst`, and `igst`. Persisted `appliedCharges` entries
 contain `code`, `name`, `amount`, `taxRate`, and `taxable` (some of these are
-optional in the model and may be absent). Refund entries contain
-`refundId`, `paymentId`, `amount`, `currency`, `status` (`created`,
-`processed`, `failed`, or `pending`), `reason`, `notes`, `idempotencyKey`,
-`createdAt`, `processedAt`, and `failure`. A failure can contain `reason`,
-`description`, and `code`. `shipment`, snapshots, cancellation, and invoice
+optional in the model and may be absent). `refunds[]` retains legacy
+provider-refund records; current CoFee refunds are completed manually and
+recorded in `refund` or the related return's `refund` object. Legacy refund
+entries contain `refundId`, `paymentId`, `amount`, `currency`, `status`
+(`created`, `processed`, `failed`, or `pending`), `reason`, `notes`,
+`idempotencyKey`, `createdAt`, `processedAt`, and `failure`. A failure can
+contain `reason`, `description`, and `code`. `shipment`, snapshots,
+cancellation, and invoice
 values are mixed objects and may be `null`; do not assume undocumented nested
 properties.
 
@@ -899,10 +875,9 @@ available):
 Cancellation has an empty body. It is allowed only in `pending_payment` or
 `confirmed`; otherwise `409 ORDER_CANNOT_BE_CANCELLED`. Reservations are
 released and non-captured payments become `failed`. Customer cancellation
-does not initiate a customer-facing refund endpoint; refunds are an
-administrator/provider workflow, and resulting refund state appears in order
-detail after Razorpay webhooks. A captured Razorpay order may therefore remain
-`cancelled` until an administrator creates a refund.
+does not initiate a customer-facing refund endpoint. A captured CoFee order
+remains `cancelled` with a `manual_pending` refund until an administrator
+processes and records the transfer.
 
 ## Recommended frontend workflows
 
@@ -916,14 +891,15 @@ detail after Razorpay webhooks. A captured Razorpay order may therefore remain
    order response.
 4. **Checkout:** fetch summary immediately before payment, block when
    `canCheckout` is false or warnings exist, submit a fresh UUID
-   `Idempotency-Key`, and use the server's Razorpay amount/order ID.
-5. **Payment result:** call verification after SDK success, then poll
-   `GET /api/v1/checkout/orders/:id` or refresh the order list because webhook
-   capture may arrive after verification. Treat webhook/status as authoritative.
+   `Idempotency-Key`, and redirect the customer to the server-provided CoFee
+   `payment.paymentLink`.
+5. **Payment result:** refresh `GET /api/v1/checkout/orders/:id` after the
+   customer returns. The CoFee webhook is authoritative; the redirect itself
+   does not confirm payment.
 6. **Recovery:** on timeout, repeat the same idempotency key rather than
    creating a second order. On expired/failed payment, show the cancelled
    order and restore cart UI from the user's current cart (the server may
-   have cleared it at initial Razorpay order creation).
+   have cleared it at initial CoFee payment-order creation).
 
 ## Returns
 
@@ -940,8 +916,9 @@ payment values. Customers can cancel with
 `POST /api/v1/returns/:returnId/cancel` body `{ "reason": "..." }` (maximum
 500 characters).
 
-For COD returns, `refundMethodId` is also required. Customers and merchants
-can save and manage refund destinations using:
+For all returns, `refundMethodId` is required because refunds are completed
+manually, including for CoFee payments. Customers and merchants can save and
+manage refund destinations using:
 
 | Method   | Path                                     | Purpose                                 |
 | -------- | ---------------------------------------- | --------------------------------------- |
@@ -986,9 +963,11 @@ values are validated by the API. Account numbers are masked in customer-facing
 refund-method list/detail responses. The selected method is copied into the
 return as an immutable refund-destination snapshot for admin processing.
 
-COD refund methods are not used for Razorpay returns; Razorpay returns use the
-provider refund lifecycle and are completed automatically after a processed
-refund webhook.
+CoFee does not currently have a configured refund API. Both COD and CoFee
+returns use the manual refund workflow: the admin marks the return
+`refund_pending`, performs the transfer outside the payment API, then marks it
+`refunded` or `completed` with the refund method and transfer reference. The
+destination must match the one selected by the customer.
 
 Allowed return transitions are:
 `requested -> approved|rejected|cancelled`,
@@ -996,10 +975,11 @@ Allowed return transitions are:
 `pickup_pending -> received|cancelled`,
 `received -> inspection_pending`,
 `inspection_pending -> approved_for_refund|rejected`,
-`approved_for_refund -> refund_pending`, `refund_pending -> completed` (the
-automatic Razorpay path) or `refunded` (legacy/manual records), and
+`approved_for_refund -> refund_pending`, `refund_pending -> refunded|completed`,
+and
 `refunded -> completed`. All other transitions are rejected. A processed
-linked refund adds `Refund processed` and `Return completed` timeline entries.
+manual refund records its method, reference, processing timestamp, and admin
+ID.
 
 ## Profile and password
 

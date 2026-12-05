@@ -110,7 +110,7 @@ const orderSchema = new mongoose.Schema(
     invoiceNumber: String,
     grandTotal: { type: Number, required: true, min: 0 },
     currency: { type: String, required: true, default: 'INR' },
-    paymentMethod: { type: String, enum: ['cod', 'razorpay'], required: true },
+    paymentMethod: { type: String, enum: ['cod', 'cofee', 'razorpay'], required: true },
     orderStatus: {
       type: String,
       enum: [
@@ -132,6 +132,8 @@ const orderSchema = new mongoose.Schema(
     },
     razorpayOrderId: { type: String, sparse: true, unique: true },
     razorpayPaymentId: String,
+    cofeeOrderId: { type: String, sparse: true, unique: true },
+    cofeePaymentLink: String,
     reservationExpiresAt: Date,
     reservations: { type: [reservationSchema], default: [] },
     processedWebhookEvents: { type: [String], default: [] },

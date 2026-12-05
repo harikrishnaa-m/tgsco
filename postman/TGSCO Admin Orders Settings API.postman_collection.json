@@ -500,80 +500,6 @@
                   }
                 }
               ]
-            },
-            {
-              "name": "Initiate refund",
-              "request": {
-                "method": "POST",
-                "header": [
-                  {
-                    "key": "Authorization",
-                    "value": "Bearer {{admin_token}}",
-                    "type": "text"
-                  },
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  },
-                  {
-                    "key": "Idempotency-Key",
-                    "value": "refund-{{$guid}}",
-                    "type": "text"
-                  }
-                ],
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"amount\": 100,\n  \"reason\": \"Customer-approved partial refund\",\n  \"notes\": {\n    \"supportTicket\": \"SUP-1001\",\n    \"requestedBy\": \"admin\"\n  }\n}",
-                  "options": {
-                    "raw": {
-                      "language": "json"
-                    }
-                  }
-                },
-                "url": "{{base_url}}/api/v1/admin/orders/{{order_id}}/refunds"
-              },
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('Successful response', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
-                      "if (pm.response.code >= 200 && pm.response.code < 300) { const body = pm.response.json(); const id = body.data && (body.data.refundId || (body.data.refund && body.data.refund.refundId)); if (id) pm.collectionVariables.set('refund_id', id); }"
-                    ]
-                  }
-                }
-              ]
-            },
-            {
-              "name": "Verify refund",
-              "request": {
-                "method": "GET",
-                "header": [
-                  {
-                    "key": "Authorization",
-                    "value": "Bearer {{admin_token}}",
-                    "type": "text"
-                  },
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "url": "{{base_url}}/api/v1/admin/orders/{{order_id}}/refunds/{{refund_id}}"
-              },
-              "event": [
-                {
-                  "listen": "test",
-                  "script": {
-                    "type": "text/javascript",
-                    "exec": [
-                      "pm.test('Successful response', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
-                      "if (pm.response.code >= 200 && pm.response.code < 300) { const body = pm.response.json(); const id = body.data && (body.data.refundId || (body.data.refund && body.data.refund.refundId)); if (id) pm.collectionVariables.set('refund_id', id); }"
-                    ]
-                  }
-                }
-              ]
             }
           ]
         },
@@ -1151,7 +1077,7 @@
                     "value": "application/json"
                   }
                 ],
-                "description": "Use for operational return transitions. Linked Razorpay refunds reported as processed/refunded complete the return automatically through the webhook or reconciliation endpoint; do not PATCH completed for new refunds. The refunded status remains available for legacy records.",
+                "description": "Use for operational return transitions. COD and CoFee refunds are completed manually; provide the refund method and transfer reference when marking a return refunded or completed.",
                 "url": "{{base_url}}/api/v1/admin/returns/{{return_id}}/status",
                 "body": {
                   "mode": "raw",

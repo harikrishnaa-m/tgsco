@@ -1,13 +1,13 @@
-import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 
 import app from '../src/app.js';
 import { env } from '../src/config/env.js';
 import { disconnectDatabase } from '../src/database/connect.js';
 import { ensureDefaultAdmin } from '../src/database/seed-admin.js';
+import { logger } from '../src/config/logger.js';
 import { createUserSession } from '../src/modules/auth/auth.service.js';
 import { Address } from '../src/models/address.model.js';
 import { Cart } from '../src/models/cart.model.js';
@@ -17,10 +17,6 @@ import { Notification } from '../src/models/notification.model.js';
 import { RefundMethod } from '../src/models/refund-method.model.js';
 import { Return } from '../src/models/return.model.js';
 import { User } from '../src/models/user.model.js';
-import {
-  handleRazorpayWebhook,
-  verifyRazorpayPayment,
-} from '../src/modules/checkout/checkout.service.js';
 
 let mongoServer;
 let customer;
@@ -214,7 +210,7 @@ describe('checkout, COD refunds, and returns', () => {
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ status: 'refunded' });
     expect(missingDetails.status).toBe(400);
-    expect(missingDetails.body.error.code).toBe('COD_REFUND_DETAILS_REQUIRED');
+    expect(missingDetails.body.error.code).toBe('MANUAL_REFUND_DETAILS_REQUIRED');
 
     const refundResponse = await request(app)
       .patch(`/api/v1/admin/returns/${returnId}/status`)
@@ -234,126 +230,343 @@ describe('checkout, COD refunds, and returns', () => {
     });
   });
 
-  describe('Razorpay payment confirmation', () => {
-    it('confirms a captured payment from its webhook without frontend verification', async () => {
-      const previousWebhookSecret = env.RAZORPAY_WEBHOOK_SECRET;
-      const previousKeySecret = env.RAZORPAY_KEY_SECRET;
-      env.RAZORPAY_WEBHOOK_SECRET = 'test-razorpay-webhook-secret';
-
-      try {
-        await CatalogProduct.updateOne({ _id: product._id }, { $set: { reservedQuantity: 1 } });
-        const order = await Order.create({
-          orderNumber: `TGS-WEBHOOK-${new mongoose.Types.ObjectId()}`,
-          user: customer._id,
-          items: [
-            {
-              productId: product._id,
-              sku: product.sku,
-              name: product.name,
-              slug: product.slug,
-              quantity: 1,
-              unitPrice: 1000,
-              lineTotal: 1000,
-              currency: 'INR',
-            },
-          ],
-          shippingAddress: {
-            addressId: address._id,
-            recipientName: address.recipientName,
-            mobile: address.mobile,
-            addressLine1: address.addressLine1,
-            locality: address.locality,
-            city: address.city,
-            state: address.state,
-            postalCode: address.postalCode,
-            country: address.country,
-          },
-          billingAddress: {
-            addressId: address._id,
-            recipientName: address.recipientName,
-            mobile: address.mobile,
-            addressLine1: address.addressLine1,
-            locality: address.locality,
-            city: address.city,
-            state: address.state,
-            postalCode: address.postalCode,
-            country: address.country,
-          },
-          subtotal: 1000,
-          grandTotal: 1000,
+  it('creates a CoFee payment order and completes captured online returns manually', async () => {
+    const previousConfig = {
+      apiBaseUrl: env.COFEE_API_BASE_URL,
+      apiKey: env.COFEE_API_KEY,
+      branchId: env.COFEE_BRANCH_ID,
+      groupId: env.COFEE_GROUP_ID,
+      redirectUrl: env.COFEE_REDIRECT_URL,
+      webhookSecret: env.COFEE_WEBHOOK_SECRET,
+    };
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: 'SUCCESS',
+        data: {
+          amount: 1000,
           currency: 'INR',
-          paymentMethod: 'razorpay',
-          orderStatus: 'pending_payment',
-          paymentStatus: 'created',
-          razorpayOrderId: 'order_webhook_without_verify',
-          reservations: [{ productId: product._id, quantity: 1, status: 'active' }],
+          order_id: 'po_test_order',
+          payment_link: 'https://test.cofee.life/po_test_order',
+        },
+      }),
+    });
+    env.COFEE_API_BASE_URL = 'https://partner-api.sandbox.cofee.life';
+    env.COFEE_API_KEY = 'test-api-key';
+    env.COFEE_BRANCH_ID = 'branch_test';
+    env.COFEE_GROUP_ID = 'group_test';
+    env.COFEE_REDIRECT_URL = undefined;
+    env.COFEE_WEBHOOK_SECRET = 'test-cofee-webhook-secret';
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      await Cart.create({
+        user: customer._id,
+        items: [{ product: product._id, quantity: 1 }],
+      });
+      const createResponse = await request(app)
+        .post('/api/v1/checkout/orders')
+        .set('Authorization', `Bearer ${customerToken}`)
+        .set('Idempotency-Key', `cofee-checkout-${new mongoose.Types.ObjectId()}`)
+        .send({
+          shippingAddressId: address._id.toString(),
+          paymentMethod: 'cofee',
         });
 
-        const rawBody = Buffer.from(
-          JSON.stringify({
-            entity: 'event',
-            event: 'payment.captured',
-            payload: {
-              payment: {
-                entity: {
-                  id: 'pay_webhook_without_verify',
-                  order_id: order.razorpayOrderId,
-                  status: 'captured',
-                  amount: 100000,
-                  currency: 'INR',
-                },
-              },
-            },
-          }),
-        );
-        const signature = crypto
-          .createHmac('sha256', env.RAZORPAY_WEBHOOK_SECRET)
-          .update(rawBody)
-          .digest('hex');
+      expect(createResponse.status).toBe(201);
+      expect(createResponse.body.data.payment).toMatchObject({
+        orderId: 'po_test_order',
+        paymentLink: 'https://test.cofee.life/po_test_order',
+        amount: 1000,
+        currency: 'INR',
+      });
+      expect(fetchMock).toHaveBeenCalledOnce();
+      const providerRequest = fetchMock.mock.calls[0];
+      expect(providerRequest[0]).toBe('https://partner-api.sandbox.cofee.life/v2/payment-order');
+      const requestOptions = providerRequest[1];
+      expect(requestOptions.headers['x-api-key']).toBe('test-api-key');
+      const cofeeRequestBody = JSON.parse(requestOptions.body);
+      expect(cofeeRequestBody).toMatchObject({
+        amount: 1000,
+        branch_id: 'branch_test',
+        group_id: 'group_test',
+        merchant_order_id: createResponse.body.data.orderNumber,
+        currency: 'INR',
+        preferred_payment_method: 'upi',
+        customer_details: {
+          mobile: '+919876543210',
+        },
+      });
+      expect(cofeeRequestBody.order_purpose.length).toBeGreaterThanOrEqual(3);
+      expect(cofeeRequestBody.order_purpose.length).toBeLessThanOrEqual(30);
 
-        await handleRazorpayWebhook(rawBody, signature);
+      const order = await Order.findById(createResponse.body.data._id);
+      const webhookPayload = {
+        event_name: 'payment-order.paid',
+        data: {
+          amount: '1000',
+          total_amount: '1000',
+          currency: 'INR',
+          merchant_order_id: order.orderNumber,
+          order_id: 'po_test_order',
+          order_status: 'success',
+          payment_status: 'success',
+        },
+      };
+      const invalidWebhook = await request(app)
+        .post('/api/v1/checkout/payments/cofee/webhook')
+        .set('x-cofee-webhook-secret', 'wrong-secret')
+        .send(webhookPayload);
+      expect(invalidWebhook.status).toBe(400);
 
-        const confirmedOrder = await Order.findById(order._id);
-        const updatedProduct = await CatalogProduct.findById(product._id);
-        expect(confirmedOrder.paymentStatus).toBe('captured');
-        expect(confirmedOrder.orderStatus).toBe('confirmed');
-        expect(confirmedOrder.razorpayPaymentId).toBe('pay_webhook_without_verify');
-        expect(confirmedOrder.reservations[0].status).toBe('consumed');
-        expect(confirmedOrder.processedWebhookEvents).toHaveLength(1);
-        expect(confirmedOrder.processedWebhookEvents[0]).toMatch(/^[a-f\d]{64}$/);
-        expect(updatedProduct.stockQuantity).toBe(4);
-        expect(updatedProduct.reservedQuantity).toBe(0);
+      const webhookResponse = await request(app)
+        .post('/api/v1/checkout/payments/cofee/webhook')
+        .set('x-cofee-webhook-secret', env.COFEE_WEBHOOK_SECRET)
+        .send(webhookPayload);
+      expect(webhookResponse.status).toBe(200);
+      expect((await Order.findById(order._id)).paymentStatus).toBe('captured');
+      expect((await Order.findById(order._id)).orderStatus).toBe('confirmed');
+      expect((await CatalogProduct.findById(product._id)).stockQuantity).toBe(4);
+      await request(app)
+        .post('/api/v1/checkout/payments/cofee/webhook')
+        .set('x-cofee-webhook-secret', env.COFEE_WEBHOOK_SECRET)
+        .send(webhookPayload);
+      expect((await CatalogProduct.findById(product._id)).stockQuantity).toBe(4);
+      expect(fetchMock).toHaveBeenCalledOnce();
 
-        await handleRazorpayWebhook(rawBody, signature);
-        const productAfterDuplicate = await CatalogProduct.findById(product._id);
-        expect(productAfterDuplicate.stockQuantity).toBe(4);
-        expect(productAfterDuplicate.reservedQuantity).toBe(0);
+      const methodResponse = await request(app)
+        .post('/api/v1/refund-methods')
+        .set('Authorization', `Bearer ${customerToken}`)
+        .send({
+          method: 'upi',
+          upiId: 'testcustomer@upi',
+          confirmUpiId: 'testcustomer@upi',
+        });
+      await moveOrderToDelivered(order._id);
+      const returnResponse = await request(app)
+        .post(`/api/v1/orders/${order._id}/returns`)
+        .set('Authorization', `Bearer ${customerToken}`)
+        .send({
+          items: [{ productId: product._id.toString(), quantity: 1 }],
+          reason: 'Product damaged',
+          pickupAddressId: address._id.toString(),
+          refundMethodId: methodResponse.body.data._id,
+        });
+      expect(returnResponse.status).toBe(201);
 
-        env.RAZORPAY_KEY_SECRET = 'test-razorpay-key-secret';
-        const razorpayOrderId = order.razorpayOrderId;
-        const razorpayPaymentId = 'pay_webhook_without_verify';
-        const razorpaySignature = crypto
-          .createHmac('sha256', env.RAZORPAY_KEY_SECRET)
-          .update(`${razorpayOrderId}|${razorpayPaymentId}`)
-          .digest('hex');
-        await verifyRazorpayPayment(
-          { sub: customer._id.toString() },
-          {
-            orderId: order._id.toString(),
-            razorpayOrderId,
-            razorpayPaymentId,
-            razorpaySignature,
-          },
-        );
-
-        const orderAfterVerification = await Order.findById(order._id);
-        expect(orderAfterVerification.paymentStatus).toBe('captured');
-        expect(orderAfterVerification.orderStatus).toBe('confirmed');
-      } finally {
-        env.RAZORPAY_WEBHOOK_SECRET = previousWebhookSecret;
-        env.RAZORPAY_KEY_SECRET = previousKeySecret;
+      const returnId = returnResponse.body.data._id;
+      for (const status of [
+        'approved',
+        'pickup_pending',
+        'received',
+        'inspection_pending',
+        'approved_for_refund',
+        'refund_pending',
+      ]) {
+        const statusResponse = await request(app)
+          .patch(`/api/v1/admin/returns/${returnId}/status`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ status });
+        expect(statusResponse.status).toBe(200);
       }
+
+      const missingRefundDetails = await request(app)
+        .patch(`/api/v1/admin/returns/${returnId}/status`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ status: 'refunded' });
+      expect(missingRefundDetails.status).toBe(400);
+      expect(missingRefundDetails.body.error.code).toBe('MANUAL_REFUND_DETAILS_REQUIRED');
+
+      const completedRefund = await request(app)
+        .patch(`/api/v1/admin/returns/${returnId}/status`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          status: 'refunded',
+          refundMethod: 'upi',
+          refundReference: 'COFEE-MANUAL-123',
+          refundNotes: 'Refund sent manually',
+        });
+      expect(completedRefund.status).toBe(200);
+      expect(completedRefund.body.data.refund).toMatchObject({
+        status: 'processed',
+        method: 'upi',
+        reference: 'COFEE-MANUAL-123',
+      });
+
+      await Cart.deleteOne({ user: customer._id });
+      const cancellationOrder = await createCodOrder();
+      await Order.updateOne(
+        { _id: cancellationOrder._id },
+        { $set: { paymentMethod: 'cofee', paymentStatus: 'captured' } },
+      );
+      const cancellationResponse = await request(app)
+        .post(`/api/v1/checkout/orders/${cancellationOrder._id}/cancel`)
+        .set('Authorization', `Bearer ${customerToken}`)
+        .send({ reason: 'Customer cancelled after payment' });
+      expect(cancellationResponse.status).toBe(200);
+      expect(cancellationResponse.body.data.refund).toMatchObject({
+        status: 'manual_pending',
+        amount: cancellationOrder.grandTotal,
+      });
+
+      const missingCancellationRefundDetails = await request(app)
+        .patch(`/api/v1/admin/orders/${cancellationOrder._id}/status`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ status: 'refunded' });
+      expect(missingCancellationRefundDetails.status).toBe(400);
+      expect(missingCancellationRefundDetails.body.error.code).toBe(
+        'MANUAL_REFUND_DETAILS_REQUIRED',
+      );
+
+      const completedCancellationRefund = await request(app)
+        .patch(`/api/v1/admin/orders/${cancellationOrder._id}/status`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          status: 'refunded',
+          refundMethod: 'upi',
+          refundReference: 'COFEE-CANCEL-123',
+          refundNotes: 'Manual cancellation refund sent',
+        });
+      expect(completedCancellationRefund.status).toBe(200);
+      expect(completedCancellationRefund.body.data).toMatchObject({
+        paymentStatus: 'refunded',
+        refund: {
+          status: 'processed',
+          method: 'upi',
+          reference: 'COFEE-CANCEL-123',
+        },
+      });
+      expect(fetchMock).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      env.COFEE_API_BASE_URL = previousConfig.apiBaseUrl;
+      env.COFEE_API_KEY = previousConfig.apiKey;
+      env.COFEE_BRANCH_ID = previousConfig.branchId;
+      env.COFEE_GROUP_ID = previousConfig.groupId;
+      env.COFEE_REDIRECT_URL = previousConfig.redirectUrl;
+      env.COFEE_WEBHOOK_SECRET = previousConfig.webhookSecret;
+    }
+  });
+
+  it('preserves CoFee response diagnostics when payment-order creation is rejected', async () => {
+    const previousConfig = {
+      apiBaseUrl: env.COFEE_API_BASE_URL,
+      apiKey: env.COFEE_API_KEY,
+      branchId: env.COFEE_BRANCH_ID,
+      redirectUrl: env.COFEE_REDIRECT_URL,
+    };
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 400,
+      json: async () => ({
+        status: 'ERROR',
+        data: [
+          {
+            field: 'settlement_details',
+            message: 'amount must be greater than or equal to 2.00 for settlement detail 0',
+          },
+          {
+            field: 'settlement_details',
+            message: 'total amount of settlement details must be equal to the amount',
+          },
+        ],
+        error: {
+          code: 'ERR_VALIDATION',
+          message: 'unable to process request',
+          debug: 'do-not-log',
+        },
+        meta: null,
+      }),
     });
+    env.COFEE_API_BASE_URL = 'https://partner-api.sandbox.cofee.life';
+    env.COFEE_API_KEY = 'test-api-key';
+    env.COFEE_BRANCH_ID = 'branch_test';
+    env.COFEE_REDIRECT_URL = undefined;
+    vi.stubGlobal('fetch', fetchMock);
+    const loggerSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+
+    try {
+      await Cart.create({
+        user: customer._id,
+        items: [{ product: product._id, quantity: 1 }],
+      });
+      const response = await request(app)
+        .post('/api/v1/checkout/orders')
+        .set('Authorization', `Bearer ${customerToken}`)
+        .set('Idempotency-Key', `cofee-error-${new mongoose.Types.ObjectId()}`)
+        .send({
+          shippingAddressId: address._id.toString(),
+          paymentMethod: 'cofee',
+        });
+
+      expect(response.status).toBe(502);
+      expect(response.body.error).toMatchObject({
+        code: 'PAYMENT_PROVIDER_ERROR',
+        details: {
+          providerStatus: 400,
+          providerCode: 'ERR_VALIDATION',
+          providerMessage: 'unable to process request',
+          providerValidationDetails: [
+            {
+              field: 'settlement_details',
+              message: 'amount must be greater than or equal to 2.00 for settlement detail 0',
+            },
+            {
+              field: 'settlement_details',
+              message: 'total amount of settlement details must be equal to the amount',
+            },
+          ],
+        },
+      });
+      expect(loggerSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cofeeStage: 'payment_order_create',
+          providerCode: 'ERR_VALIDATION',
+          providerValidationDetails: [
+            {
+              field: 'settlement_details',
+              message: 'amount must be greater than or equal to 2.00 for settlement detail 0',
+            },
+            {
+              field: 'settlement_details',
+              message: 'total amount of settlement details must be equal to the amount',
+            },
+          ],
+          providerResponse: {
+            status: 'ERROR',
+            data: [
+              {
+                field: 'settlement_details',
+                message: 'amount must be greater than or equal to 2.00 for settlement detail 0',
+              },
+              {
+                field: 'settlement_details',
+                message: 'total amount of settlement details must be equal to the amount',
+              },
+            ],
+            error: {
+              code: 'ERR_VALIDATION',
+              message: 'unable to process request',
+              debug: '[REDACTED]',
+            },
+            meta: null,
+          },
+        }),
+        'CoFee rejected payment-order request',
+      );
+      expect(JSON.stringify(loggerSpy.mock.calls[0][0].providerResponse)).not.toContain(
+        'do-not-log',
+      );
+      expect(JSON.stringify(response.body.error.details)).not.toContain('do-not-log');
+    } finally {
+      loggerSpy.mockRestore();
+      vi.unstubAllGlobals();
+      env.COFEE_API_BASE_URL = previousConfig.apiBaseUrl;
+      env.COFEE_API_KEY = previousConfig.apiKey;
+      env.COFEE_BRANCH_ID = previousConfig.branchId;
+      env.COFEE_REDIRECT_URL = previousConfig.redirectUrl;
+    }
   });
 
   it('rejects mismatched refund confirmations and releases stock on cancellation', async () => {

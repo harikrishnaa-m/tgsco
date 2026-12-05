@@ -24,6 +24,7 @@ import {
   updateCategory,
   updateGroup,
   updateProduct,
+  getProductSearch,
 } from './catalog.controller.js';
 
 const router = Router();
@@ -32,7 +33,10 @@ router.get('/categories', getCategories);
 router.get('/groups', getGroups);
 router.get('/groups/:id', getGroupById);
 router.get('/products', getProducts);
+// router.get('/products/filters', getProductFilters);
 router.get('/products/filters', getProductFilters);
+router.get('/products/search', getProductSearch);
+router.get('/products/:identifier', getProductBySlug);
 router.get('/products/:identifier', getProductBySlug);
 router.get('/admin/groups', requireAdmin, getAdminGroups);
 router.get('/admin/groups/:id', requireAdmin, getAdminGroupById);

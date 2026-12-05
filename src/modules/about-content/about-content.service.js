@@ -80,3 +80,11 @@ export async function deleteAboutSection(sectionName) {
     });
   }
 }
+
+function pruneUnlistedImages(sectionName, content, images = []) {
+  if (sectionName !== 'milestones') return images;
+  const listed = new Set(
+    (Array.isArray(content?.milestones) ? content.milestones : []).map((m) => m?.imageField),
+  );
+  return images.filter((image) => listed.has(image.field));
+}

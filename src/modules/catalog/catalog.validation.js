@@ -20,6 +20,15 @@ const bulkPriceSchema = z.object({
   price: z.number().nonnegative(),
 });
 
+export const productSearchQuerySchema = z.object({
+  q: z.string().trim().min(2, 'Enter at least 2 characters.').max(100),
+  type: z.string().trim().min(1).optional(),
+  category: z.string().trim().min(1).optional(),
+  sort: z.enum(['relevance', 'newest', 'price-asc', 'price-desc', 'name']).default('relevance'),
+  page: z.coerce.number().int().positive().default(1),
+  limit: z.coerce.number().int().positive().max(48).default(12),
+});
+
 const productFields = {
   name: z.string().trim().min(1),
   slug: slugSchema,

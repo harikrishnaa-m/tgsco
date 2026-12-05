@@ -223,58 +223,28 @@ remaining address.
 
 Checkout uses the authenticated cart and address IDs:
 
-| Method | Endpoint                              | Description                                |
-| ------ | ------------------------------------- | ------------------------------------------ |
-| `GET`  | `/checkout/summary`                   | Revalidate cart, stock, and current prices |
-| `POST` | `/checkout/orders`                    | Create a COD or Razorpay order             |
-| `GET`  | `/checkout/orders`                    | List the user's orders                     |
-| `GET`  | `/checkout/orders/:id`                | Get one order                              |
-| `POST` | `/checkout/orders/:id/cancel`         | Cancel an eligible order                   |
-| `POST` | `/checkout/payments/razorpay/verify`  | Verify the client payment signature        |
-| `POST` | `/checkout/payments/razorpay/webhook` | Receive Razorpay payment events            |
+| Method | Endpoint                           | Description                                |
+| ------ | ---------------------------------- | ------------------------------------------ |
+| `GET`  | `/checkout/summary`                | Revalidate cart, stock, and current prices |
+| `POST` | `/checkout/orders`                 | Create a COD or CoFee order                |
+| `GET`  | `/checkout/orders`                 | List the user's orders                     |
+| `GET`  | `/checkout/orders/:id`             | Get one order                              |
+| `POST` | `/checkout/orders/:id/cancel`      | Cancel an eligible order                   |
+| `POST` | `/checkout/payments/cofee/webhook` | Receive CoFee payment events               |
 
 Checkout accepts `shippingAddressId` and an optional `billingAddressId`. The
 backend validates ownership, calculates totals from current product data,
 reserves stock, and stores immutable shipping and billing address snapshots on
 the order. Use an `Idempotency-Key` header when creating an order.
 
-COD and Razorpay are selected with `paymentMethod: "cod"` or
-`paymentMethod: "razorpay"`. Razorpay credentials and webhook secrets must be
-configured through environment variables; payment amounts are always
-calculated server-side.
-
-### Razorpay refunds
-
-Admin refunds are available under `/api/v1/admin/orders` and require a captured
-Razorpay payment:
-
-| Method | Endpoint                              | Purpose                                  |
-| ------ | ------------------------------------- | ---------------------------------------- |
-| `POST` | `/admin/orders/:id/refunds`           | Create a full or partial Razorpay refund |
-| `GET`  | `/admin/orders/:id/refunds/:refundId` | Reconcile a refund with Razorpay         |
-
-Refund creation requires an `Idempotency-Key` header and a server-validated
-body such as:
-
-```json
-{
-  "amount": 100,
-  "reason": "Customer-approved partial refund",
-  "notes": { "supportTicket": "SUP-1001" }
-}
-```
-
-The amount is sent to Razorpay in paise by the server and cannot exceed the
-captured order amount minus existing non-failed refunds. Razorpay refund
-webhooks (`refund.created`, `refund.processed`, `refund.failed`, and
-`refund.updated`) are verified using `RAZORPAY_WEBHOOK_SECRET`, processed
-idempotently, and stored in the order's `refunds` array. Provider refund IDs,
-statuses, timestamps, failure details, and aggregate refunded amount are
-preserved. A fully processed refund changes payment and order status to
-`refunded`; partial refunds leave the payment captured. When a refund is linked
-to a return, a processed/refunded Razorpay webhook or reconciliation response
-automatically completes that return and records refund-processed and
-return-completed timeline entries.
+COD and CoFee are selected with `paymentMethod: "cod"` or
+`paymentMethod: "cofee"`. Configure `COFEE_API_BASE_URL`, `COFEE_API_KEY`, and
+`COFEE_BRANCH_ID`; set `COFEE_GROUP_ID` when required by the CoFee account.
+Use the sandbox URL while testing. Configure
+`COFEE_WEBHOOK_HEADER_NAME` and `COFEE_WEBHOOK_SECRET` to match the custom
+header set in CoFee's webhook dashboard. Payment amounts are always calculated
+server-side. CoFee refunds are handled manually, using the same refund-method
+and transfer-reference workflow as COD returns.
 
 ### Admin orders and settings
 

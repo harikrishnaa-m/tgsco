@@ -3,17 +3,12 @@ import {
   createOrder,
   getCheckoutSummary,
   getOrder,
-  handleRazorpayWebhook,
+  handleCofeeWebhook,
   listOrders,
-  verifyRazorpayPayment,
 } from './checkout.service.js';
 import { logger } from '../../config/logger.js';
-import {
-  checkoutOrderSchema,
-  orderIdSchema,
-  paymentVerificationSchema,
-  cancellationSchema,
-} from './checkout.validation.js';
+import { env } from '../../config/env.js';
+import { checkoutOrderSchema, orderIdSchema, cancellationSchema } from './checkout.validation.js';
 
 export async function summary(req, res) {
   res.json({ success: true, data: await getCheckoutSummary(req.user) });
@@ -30,26 +25,19 @@ export async function create(req, res) {
   });
 }
 
-export async function verifyPayment(req, res) {
-  res.json({
-    success: true,
-    data: await verifyRazorpayPayment(req.user, paymentVerificationSchema.parse(req.body)),
-  });
-}
-
 export async function webhook(req, res) {
   try {
-    const data = await handleRazorpayWebhook(req.rawBody, req.get('X-Razorpay-Signature'));
+    const data = await handleCofeeWebhook(req.body, req.get(env.COFEE_WEBHOOK_HEADER_NAME));
     res.json({ success: true, data });
   } catch (error) {
     logger.error(
       {
         err: error,
-        webhook: 'razorpay',
+        webhook: 'cofee',
         stage: 'request_failed',
         requestId: req.id,
       },
-      'Razorpay webhook request failed',
+      'CoFee webhook request failed',
     );
     throw error;
   }

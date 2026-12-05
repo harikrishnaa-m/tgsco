@@ -57,7 +57,7 @@ export const status = async (req, res) => {
   );
   res.json({
     success: true,
-    data: await service.updateOrderStatus(id, b.status, b.message, req.user.sub),
+    data: await service.updateOrderStatus(id, b.status, b.message, req.user.sub, b),
   });
 };
 export const shipment = async (req, res) => {
@@ -116,42 +116,6 @@ export const invoice = async (req, res) =>
       ),
     ),
   });
-export const initiateRefund = async (req, res) => {
-  const id = parse(
-    v.orderId,
-    req.params.id,
-    'INVALID_ORDER_ID',
-    'The order ID is invalid. Provide a valid order ID.',
-  );
-  const body = parse(
-    v.refundBody,
-    req.body,
-    'INVALID_REFUND_REQUEST',
-    'The refund request is invalid.',
-  );
-  const key = req.get('Idempotency-Key');
-  if (!key)
-    throw new AppError('Provide an Idempotency-Key header so retrying the refund is safe.', {
-      statusCode: 400,
-      code: 'REFUND_IDEMPOTENCY_KEY_REQUIRED',
-    });
-  res.status(201).json({ success: true, data: await service.initiateRefund(id, body, key) });
-};
-export const reconcileRefund = async (req, res) => {
-  const id = parse(
-    v.orderId,
-    req.params.id,
-    'INVALID_ORDER_ID',
-    'The order ID is invalid. Provide a valid order ID.',
-  );
-  const refundId = parse(
-    v.refundId,
-    req.params.refundId,
-    'INVALID_REFUND_ID',
-    'The Razorpay refund ID is invalid.',
-  );
-  res.json({ success: true, data: await service.reconcileRefund(id, refundId) });
-};
 export const settings = async (req, res) =>
   res.json({ success: true, data: await service.listSettings(req.query.type) });
 export const invoiceSettings = async (req, res) =>
@@ -179,15 +143,13 @@ export const saveInvoice = async (req, res) =>
   });
 export const saveCharge = async (req, res) => {
   const body = { ...req.body, ...(req.params.type ? { type: req.params.type } : {}) };
-  res
-    .status(req.params.id ? 200 : 201)
-    .json({
-      success: true,
-      data: await service.saveCharge(
-        parse(v.chargeBody, body, 'INVALID_CHARGE_RULE', 'The charge rule is invalid.'),
-        req.params.id,
-      ),
-    });
+  res.status(req.params.id ? 200 : 201).json({
+    success: true,
+    data: await service.saveCharge(
+      parse(v.chargeBody, body, 'INVALID_CHARGE_RULE', 'The charge rule is invalid.'),
+      req.params.id,
+    ),
+  });
 };
 export const saveOrderPolicies = async (req, res) =>
   res.json({

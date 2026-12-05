@@ -56,6 +56,10 @@ export const orderId = id;
 export const statusBody = z.object({
   status: nonEmpty('Order status'),
   message: z.string().trim().max(500, 'Status message cannot exceed 500 characters.').optional(),
+  refundMethod: z.enum(['upi', 'bank_transfer']).optional(),
+  refundReference: z.string().trim().min(3).max(150).optional(),
+  refundProcessedAt: z.coerce.date().optional(),
+  refundNotes: z.string().trim().max(1000).optional(),
 });
 export const shipmentBody = z
   .object({
@@ -112,17 +116,6 @@ export const cancelBody = z.object({
     .strict()
     .optional(),
 });
-export const refundBody = z.object({
-  amount: z
-    .number({ error: 'Refund amount must be a number.' })
-    .positive('Refund amount must be greater than zero.'),
-  reason: z.string().trim().max(500, 'Refund reason cannot exceed 500 characters.').optional(),
-  notes: z.record(z.string(), z.any()).optional(),
-});
-export const refundId = z
-  .string({ error: 'A Razorpay refund ID is required.' })
-  .trim()
-  .regex(/^rfnd_[A-Za-z0-9]+$/, 'Provide a valid Razorpay refund ID.');
 export const invoiceBody = z.object({
   legalBusinessName: nonEmpty('Legal business name').max(200),
   displayBusinessName: z.string().trim().max(200).optional(),

@@ -4,7 +4,6 @@ import { Return } from '../../models/return.model.js';
 import { RefundMethod } from '../../models/refund-method.model.js';
 import { OrderPolicySettings } from '../../models/settings.model.js';
 import { AppError } from '../../errors/app-error.js';
-import { initiateRazorpayRefund } from '../checkout/checkout.service.js';
 import { notifyAdmins, notifyOrderOwner } from '../notifications/notifications.service.js';
 
 export const RETURN_STATUSES = [
@@ -187,23 +186,20 @@ export async function createReturn(user, orderId, input) {
       statusCode: 400,
       code: 'PICKUP_ADDRESS_NOT_OWNED',
     });
-  let selectedRefundMethod = null;
-  if (order.paymentMethod === 'cod') {
-    if (!input.refundMethodId)
-      throw new AppError('Select a UPI or bank-transfer refund method for a COD return.', {
-        statusCode: 400,
-        code: 'REFUND_METHOD_REQUIRED',
-      });
-    selectedRefundMethod = await RefundMethod.findOne({
-      _id: input.refundMethodId,
-      user: user.sub,
-    }).lean();
-    if (!selectedRefundMethod)
-      throw new AppError('The selected refund method was not found for this account.', {
-        statusCode: 400,
-        code: 'REFUND_METHOD_NOT_OWNED',
-      });
-  }
+  if (!input.refundMethodId)
+    throw new AppError('Select a UPI or bank-transfer method for the manual return refund.', {
+      statusCode: 400,
+      code: 'MANUAL_REFUND_METHOD_REQUIRED',
+    });
+  const selectedRefundMethod = await RefundMethod.findOne({
+    _id: input.refundMethodId,
+    user: user.sub,
+  }).lean();
+  if (!selectedRefundMethod)
+    throw new AppError('The selected refund method was not found for this account.', {
+      statusCode: 400,
+      code: 'REFUND_METHOD_NOT_OWNED',
+    });
   const existing = await Return.find({
     order: order._id,
     status: { $nin: ['rejected', 'cancelled'] },
@@ -413,14 +409,13 @@ export async function updateReturn(id, input, adminId) {
   const item = await Return.findById(id);
   if (!item)
     throw new AppError('The return was not found.', { statusCode: 404, code: 'RETURN_NOT_FOUND' });
-  const order = await Order.findById(item.order);
-  if (['refunded', 'completed'].includes(input.status) && order.paymentMethod === 'cod') {
+  if (['refunded', 'completed'].includes(input.status)) {
     if (!input.refundMethod || !input.refundReference) {
       throw new AppError(
-        'COD refunds require refund method and refund reference before this status change.',
+        'Manual refunds require refund method and refund reference before this status change.',
         {
           statusCode: 400,
-          code: 'COD_REFUND_DETAILS_REQUIRED',
+          code: 'MANUAL_REFUND_DETAILS_REQUIRED',
           details: { required: ['refundMethod', 'refundReference'] },
         },
       );
@@ -444,33 +439,15 @@ export async function updateReturn(id, input, adminId) {
       destination: item.refundMethod,
     };
   if (input.status === 'refund_pending') {
-    if (order.paymentMethod === 'razorpay' && order.paymentStatus === 'captured') {
-      const refund = await initiateRazorpayRefund(
-        order,
-        {
-          amount: input.refundAmount || total(item),
-          reason: 'return',
-          notes: { returnId: String(item._id) },
-        },
-        `return-${item._id}`,
-      );
-      item.refund = {
-        status: 'pending',
-        amount: refund.amount,
-        refundId: refund.refundId,
-        returnId: item._id,
-      };
-    } else {
-      item.refund = {
-        status: 'manual_pending',
-        amount: input.refundAmount || total(item),
-        returnId: item._id,
-        method: item.refundMethod?.method,
-        destination: item.refundMethod,
-      };
-    }
+    item.refund = {
+      status: 'manual_pending',
+      amount: input.refundAmount || total(item),
+      returnId: item._id,
+      method: item.refundMethod?.method,
+      destination: item.refundMethod,
+    };
   }
-  if (['refunded', 'completed'].includes(input.status) && order.paymentMethod === 'cod') {
+  if (['refunded', 'completed'].includes(input.status)) {
     item.refund = {
       ...(item.refund?.toObject ? item.refund.toObject() : item.refund),
       status: 'processed',

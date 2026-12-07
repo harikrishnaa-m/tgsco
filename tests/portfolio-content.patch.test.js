@@ -85,6 +85,41 @@ describe('portfolio section partial updates', () => {
     },
   );
 
+  it('removes milestone images that are no longer listed in content', async () => {
+    const images = [
+      {
+        field: 'firstMilestone',
+        url: 'https://cdn.example.com/first.jpg',
+        key: 'first.jpg',
+      },
+      {
+        field: 'removedMilestone',
+        url: 'https://cdn.example.com/removed.jpg',
+        key: 'removed.jpg',
+      },
+    ];
+    await AboutSection.create({
+      section: 'milestones',
+      content: {
+        milestones: [
+          { year: '2020', imageField: 'firstMilestone' },
+          { year: '2021', imageField: 'removedMilestone' },
+        ],
+      },
+      images,
+    });
+
+    const response = await request(app)
+      .patch('/api/v1/about-content/milestones')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ milestones: [{ year: '2020', imageField: 'firstMilestone' }] });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.images).toMatchObject([images[0]]);
+    const savedSection = await AboutSection.findOne({ section: 'milestones' }).lean();
+    expect(savedSection.images).toMatchObject([images[0]]);
+  });
+
   it('merges partial Chronicles nested objects', async () => {
     const originalContent = {
       eyebrow: 'Chronicles',

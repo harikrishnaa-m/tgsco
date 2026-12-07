@@ -8,11 +8,17 @@ import {
 import { mergePortfolioContent } from '../portfolio-content/portfolio-content.utils.js';
 
 function serializeSection(section) {
+  const images = pruneUnlistedImages(
+    section.section,
+    section.content,
+    latestImagesByField(section.images),
+  );
+
   return {
     id: section._id.toString(),
     section: section.section,
     content: section.content,
-    images: latestImagesByField(section.images),
+    images,
     createdAt: section.createdAt,
     updatedAt: section.updatedAt,
   };
@@ -49,14 +55,20 @@ export async function saveAboutSection(sectionName, content, files, isCreate) {
 
   const savedContent = isCreate ? content : mergePortfolioContent(currentSection.content, content);
   const images = await uploadHomeImages(sectionName, files, 'about');
-  const updatedImages = replaceImagesByField(currentSection?.images, images);
+  const updatedImages = pruneUnlistedImages(
+    sectionName,
+    savedContent,
+    replaceImagesByField(currentSection?.images, images),
+  );
   const section = isCreate
-    ? await AboutSection.create({ section: sectionName, content: savedContent, images })
+    ? await AboutSection.create({
+        section: sectionName,
+        content: savedContent,
+        images: updatedImages,
+      })
     : await AboutSection.findOneAndUpdate(
         { section: sectionName },
-        images.length
-          ? { $set: { content: savedContent, images: updatedImages } }
-          : { $set: { content: savedContent } },
+        { $set: { content: savedContent, images: updatedImages } },
         { new: true, runValidators: true },
       );
 

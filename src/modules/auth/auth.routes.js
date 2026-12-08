@@ -13,6 +13,9 @@ import {
   socialCallback,
   socialRedirect,
   verifyOtp,
+  forgotPassword,
+  verifyResetOtp,
+  resetUserPassword,
 } from './auth.controller.js';
 
 const router = Router();
@@ -29,5 +32,8 @@ router.post('/ecommerce/guest', guestLogin);
 router.post('/ecommerce/social/exchange', exchangeSocialCode);
 router.get('/ecommerce/:provider', socialRedirect);
 router.get('/ecommerce/:provider/callback', socialCallback);
+router.post('/ecommerce/forgot-password', forgotPassword);
+router.post('/ecommerce/verify-reset-otp', verifyResetOtp);
+router.post('/ecommerce/reset-password', resetUserPassword);
 
 export default router;

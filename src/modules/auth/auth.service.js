@@ -11,6 +11,7 @@ import { SocialLoginHandoff } from '../../models/social-login-handoff.model.js';
 import { SocialOAuthState } from '../../models/social-oauth-state.model.js';
 import { User } from '../../models/user.model.js';
 import { notifyUser } from '../notifications/notifications.service.js';
+import { PasswordResetChallenge } from '../../models/password-reset-challenge.model.js';
 
 const socialOAuthStateTtlMs = 10 * 60 * 1000;
 const socialHandoffCodeTtlMs = 2 * 60 * 1000;
@@ -612,4 +613,155 @@ export async function logoutAdmin(token) {
       $set: { revokedAt: new Date() },
     },
   );
+}
+
+const PASSWORD_RESET_COOLDOWN_MS = 60 * 1000;
+const PASSWORD_RESET_TOKEN_TTL_MS = 10 * 60 * 1000;
+
+function hashResetOtp(code) {
+  return createHmac('sha256', env.ACCESS_TOKEN_SECRET)
+    .update(`password-reset:${code}`)
+    .digest('hex');
+}
+
+async function findResettableUser(identifier) {
+  const normalized = identifier.includes('@') ? identifier.toLowerCase() : identifier;
+  return User.findOne({
+    role: { $in: ['customer', 'merchant'] },
+    $or: [{ email: normalized }, { mobile: normalized }],
+  });
+}
+
+function invalidResetOtpError() {
+  return new AppError('The OTP is invalid or has expired.', {
+    statusCode: 401,
+    code: 'INVALID_OTP',
+  });
+}
+
+export async function requestPasswordReset({ identifier }) {
+  // the same response is returned whether or not the account exists,
+  // so this endpoint cannot be used to find out who is registered
+  const response = {
+    message:
+      'If an account exists for these details, a verification code has been sent to its registered mobile number.',
+    expiresInSeconds: env.OTP_EXPIRES_MINUTES * 60,
+  };
+
+  const user = await findResettableUser(identifier);
+  if (!user?.mobile) return response;
+
+  const recent = await PasswordResetChallenge.findOne({
+    user: user._id,
+    createdAt: { $gt: new Date(Date.now() - PASSWORD_RESET_COOLDOWN_MS) },
+  }).lean();
+  if (recent) return response; // resend cooldown: no extra SMS
+
+  const code = randomInt(100000, 1000000).toString();
+  await sendOtp(user.mobile, code);
+
+  await PasswordResetChallenge.deleteMany({ user: user._id, consumedAt: null });
+  await PasswordResetChallenge.create({
+    user: user._id,
+    codeHash: hashResetOtp(code),
+    expiresAt: new Date(Date.now() + env.OTP_EXPIRES_MINUTES * 60 * 1000),
+  });
+
+  return response;
+}
+
+export async function verifyPasswordResetOtp({ identifier, otp }) {
+  const user = await findResettableUser(identifier);
+  const challenge = user
+    ? await PasswordResetChallenge.findOne({
+        user: user._id,
+        verifiedAt: null,
+        consumedAt: null,
+        expiresAt: { $gt: new Date() },
+      }).sort({ createdAt: -1 })
+    : null;
+
+  if (!challenge || challenge.attempts >= 5 || challenge.codeHash !== hashResetOtp(otp)) {
+    if (challenge) {
+      challenge.attempts += 1;
+      await challenge.save();
+    }
+    throw invalidResetOtpError();
+  }
+
+  challenge.verifiedAt = new Date();
+  challenge.expiresAt = new Date(Date.now() + PASSWORD_RESET_TOKEN_TTL_MS);
+  await challenge.save();
+
+  const resetToken = jwt.sign(
+    { sub: challenge._id.toString(), type: 'password-reset' },
+    env.ACCESS_TOKEN_SECRET,
+    { expiresIn: Math.floor(PASSWORD_RESET_TOKEN_TTL_MS / 1000) },
+  );
+
+  return { resetToken, expiresInSeconds: Math.floor(PASSWORD_RESET_TOKEN_TTL_MS / 1000) };
+}
+
+export async function resetPassword({ resetToken, newPassword }) {
+  let payload;
+  try {
+    payload = jwt.verify(resetToken, env.ACCESS_TOKEN_SECRET);
+  } catch {
+    throw new AppError('The password reset session is invalid or has expired.', {
+      statusCode: 401,
+      code: 'INVALID_RESET_TOKEN',
+    });
+  }
+  if (typeof payload !== 'object' || payload.type !== 'password-reset') {
+    throw new AppError('The password reset session is invalid.', {
+      statusCode: 401,
+      code: 'INVALID_RESET_TOKEN',
+    });
+  }
+
+  // atomic: the token can only be used once
+  const challenge = await PasswordResetChallenge.findOneAndUpdate(
+    {
+      _id: payload.sub,
+      verifiedAt: { $ne: null },
+      consumedAt: null,
+      expiresAt: { $gt: new Date() },
+    },
+    { $set: { consumedAt: new Date() } },
+  );
+  if (!challenge) {
+    throw new AppError('The password reset session is invalid, expired or already used.', {
+      statusCode: 409,
+      code: 'RESET_SESSION_USED',
+    });
+  }
+
+  const user = await User.findById(challenge.user);
+  if (!user) {
+    throw new AppError('This account is no longer available.', {
+      statusCode: 404,
+      code: 'ACCOUNT_NOT_FOUND',
+    });
+  }
+
+  await User.updateOne(
+    { _id: user._id },
+    { $set: { passwordHash: await bcrypt.hash(newPassword, 12) } },
+  );
+
+  // sign the user out everywhere
+  await RefreshToken.updateMany(
+    { user: user._id, revokedAt: null },
+    { $set: { revokedAt: new Date() } },
+  );
+
+  await notifyUser(user._id, user.role, {
+    type: 'account.password_reset',
+    title: 'Password changed',
+    message: 'Your TGSCO password was changed. If this was not you, contact support immediately.',
+    data: { userId: user._id.toString() },
+    eventKey: `password-reset:${challenge._id}`,
+  });
+
+  return { message: 'Your password has been reset. Please sign in with your new password.' };
 }

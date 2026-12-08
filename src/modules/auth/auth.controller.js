@@ -28,6 +28,9 @@ import {
   refreshAdminSession,
   requestUserOtp,
   verifyUserOtp,
+  resetPassword,
+  requestPasswordReset,
+  verifyPasswordResetOtp,
 } from './auth.service.js';
 
 export async function login(req, res) {

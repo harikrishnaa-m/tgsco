@@ -70,3 +70,26 @@ export const socialCallbackSchema = z
 export const socialExchangeSchema = z.object({
   code: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 });
+
+export const forgotPasswordSchema = z.object({
+  identifier: z.string().trim().min(1, 'Please provide your email or mobile number.'),
+});
+
+export const verifyResetOtpSchema = z.object({
+  identifier: z.string().trim().min(1),
+  otp: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'OTP must contain exactly 6 digits.'),
+});
+
+export const resetPasswordSchema = z
+  .object({
+    resetToken: z.string().min(1),
+    newPassword: z.string().min(8, 'Password must be at least 8 characters.').max(128),
+    confirmPassword: z.string().min(1),
+  })
+  .refine((value) => value.newPassword === value.confirmPassword, {
+    path: ['confirmPassword'],
+    message: 'Passwords must match.',
+  });

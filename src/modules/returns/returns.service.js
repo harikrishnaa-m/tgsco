@@ -392,19 +392,53 @@ export async function adminListReturns(query = {}) {
     pages: Math.ceil(totalCount / query.limit),
   };
 }
+
+// const SUPPORTED_PAYMENT_METHODS = ['cod', 'cofee'];
+
+// export async function returnFilters() {
+//   const [reasons, paymentMethods, paymentStatuses] = await Promise.all([
+//     Return.distinct('reason'),
+//     Order.distinct('paymentMethod'),
+//     Order.distinct('paymentStatus'),
+//   ]);
+//   return {
+//     statuses: RETURN_STATUSES,
+//     reasons: [...new Set([...RETURN_REASONS, ...reasons])],
+//     paymentMethods,
+//     paymentStatuses,
+//   };
+// }
+
+// export async function returnFilters() {
+//   const [reasons, paymentMethods, paymentStatuses] = await Promise.all([
+//     Return.distinct('reason'),
+//     Order.distinct('paymentMethod'),
+//     Order.distinct('paymentStatus'),
+//   ]);
+//   return {
+//     statuses: RETURN_STATUSES,
+//     reasons: [...new Set([...RETURN_REASONS, ...reasons])],
+//     // current methods always show; old ones (e.g. razorpay) only if orders still use them
+//     paymentMethods: [...new Set([...SUPPORTED_PAYMENT_METHODS, ...paymentMethods])],
+//     paymentStatuses,
+//   };
+// }
+
+const SUPPORTED_PAYMENT_METHODS = ['cod', 'cofee'];
+
 export async function returnFilters() {
-  const [reasons, paymentMethods, paymentStatuses] = await Promise.all([
+  const [reasons, paymentStatuses] = await Promise.all([
     Return.distinct('reason'),
-    Order.distinct('paymentMethod'),
     Order.distinct('paymentStatus'),
   ]);
   return {
     statuses: RETURN_STATUSES,
     reasons: [...new Set([...RETURN_REASONS, ...reasons])],
-    paymentMethods,
+    paymentMethods: SUPPORTED_PAYMENT_METHODS,
     paymentStatuses,
   };
 }
+
 export async function updateReturn(id, input, adminId) {
   const item = await Return.findById(id);
   if (!item)

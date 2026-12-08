@@ -1,13 +1,16 @@
 import {
+  forgotPasswordSchema,
   loginSchema,
   passwordLoginSchema,
   refreshTokenSchema,
   requestOtpSchema,
+  resetPasswordSchema,
   roleSelectionSchema,
   socialCallbackSchema,
   socialExchangeSchema,
   socialStartSchema,
   verifyOtpSchema,
+  verifyResetOtpSchema,
 } from './auth.validation.js';
 import { AppError } from '../../errors/app-error.js';
 import {
@@ -113,5 +116,20 @@ export async function socialCallback(req, res) {
 export async function exchangeSocialCode(req, res) {
   const { code } = socialExchangeSchema.parse(req.body);
   const data = await exchangeSocialLoginHandoff(code);
+  res.status(200).json({ success: true, data });
+}
+
+export async function forgotPassword(req, res) {
+  const data = await requestPasswordReset(forgotPasswordSchema.parse(req.body));
+  res.status(200).json({ success: true, data });
+}
+
+export async function verifyResetOtp(req, res) {
+  const data = await verifyPasswordResetOtp(verifyResetOtpSchema.parse(req.body));
+  res.status(200).json({ success: true, data });
+}
+
+export async function resetUserPassword(req, res) {
+  const data = await resetPassword(resetPasswordSchema.parse(req.body));
   res.status(200).json({ success: true, data });
 }

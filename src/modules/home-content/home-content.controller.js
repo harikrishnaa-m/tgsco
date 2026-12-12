@@ -3,6 +3,9 @@ import {
   chroniclesSectionContentSchema,
   sectionContentPatchSchema,
   sectionContentSchema,
+  heroSectionContentSchema,
+  heroSectionPatchSchema,
+  validateHeroOfficials,
   validatePairedSectionImages,
 } from './home-content.validation.js';
 import {
@@ -23,7 +26,11 @@ export async function listSections(req, res) {
 function parseContent(req, section, partial = false) {
   const content = parsePortfolioContent(req);
   const schema =
-    section === 'chronicles-of-thread'
+    section === 'hero'
+      ? partial
+        ? heroSectionPatchSchema
+        : heroSectionContentSchema
+      : section === 'chronicles-of-thread'
       ? partial
         ? chroniclesSectionPatchSchema
         : chroniclesSectionContentSchema
@@ -47,6 +54,7 @@ export function sectionController(section) {
 
     async create(req, res) {
       const content = parseContent(req, section);
+      if (section === 'hero') validateHeroOfficials(content, req.files, true);
       validatePairedSectionImages(section, content, req.files, true);
       const data = await createHomeSection(section, content, req.files);
       res.status(201).json({ success: true, data });
@@ -54,6 +62,7 @@ export function sectionController(section) {
 
     async update(req, res) {
       const content = parseContent(req, section, true);
+      if (section === 'hero') validateHeroOfficials(content, req.files, false);
       const data = await updateHomeSection(section, content, req.files);
       res.status(200).json({ success: true, data });
     },

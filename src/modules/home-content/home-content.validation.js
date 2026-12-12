@@ -21,6 +21,28 @@ const chroniclesCtaSchema = z
   })
   .passthrough();
 
+const heroOfficialSchema = z
+  .object({
+    name: requiredText,
+    designation: requiredText,
+    imageField: requiredText,
+  })
+  .passthrough();
+
+const heroOfficialsSchema = z.array(heroOfficialSchema).length(4);
+
+export const heroSectionContentSchema = z
+  .object({
+    officials: heroOfficialsSchema.optional(),
+  })
+  .passthrough();
+
+export const heroSectionPatchSchema = z
+  .object({
+    officials: heroOfficialsSchema.optional(),
+  })
+  .passthrough();
+
 export const chroniclesSectionContentSchema = z
   .object({
     eyebrow: requiredText,
@@ -45,6 +67,49 @@ export const chroniclesSectionPatchSchema = chroniclesSectionContentSchema
 const PAIRED_IMAGE_SECTIONS = new Set(['techniques']);
 const MAIN_IMAGE_SECTIONS = new Set(['featured-collections']);
 const CHRONICLES_IMAGE_FIELDS = new Set(['leftImage', 'rightImage']);
+
+export function validateHeroOfficials(content, files, requireImages) {
+  if (content.officials === undefined) {
+    return;
+  }
+
+  const expectedFields = content.officials.map((official, index) => `officials[${index}].image`);
+  const invalidFields = content.officials
+    .map((official, index) => ({ field: official.imageField, index }))
+    .filter(({ field }, index) => field !== expectedFields[index])
+    .map(({ field }) => field);
+  const receivedFields = (files ?? []).map((file) => file.fieldname);
+  const officialReceivedFields = receivedFields.filter((field) => field.startsWith('officials['));
+  const duplicateFields = officialReceivedFields.filter(
+    (field, index) => officialReceivedFields.indexOf(field) !== index,
+  );
+  const receivedInvalidFields = officialReceivedFields.filter(
+    (field) => !expectedFields.includes(field),
+  );
+  const missingFields = requireImages
+    ? expectedFields.filter((field) => !receivedFields.includes(field))
+    : [];
+
+  if (
+    invalidFields.length ||
+    receivedInvalidFields.length ||
+    duplicateFields.length ||
+    missingFields.length
+  ) {
+    throw new AppError(
+      'The hero section requires exactly four officials with one image per official.',
+      {
+        statusCode: 400,
+        code: 'HERO_OFFICIALS_REQUIRED',
+        details: {
+          missingFields,
+          invalidFields: [...invalidFields, ...receivedInvalidFields],
+          duplicateFields,
+        },
+      },
+    );
+  }
+}
 
 export function validatePairedSectionImages(section, content, files, requireImages) {
   files ??= [];

@@ -4,9 +4,67 @@ import {
   latestImagesByField,
   replaceImagesByField,
 } from '../src/modules/home-content/home-content.upload.js';
-import { validatePairedSectionImages } from '../src/modules/home-content/home-content.validation.js';
+import {
+validateHeroOfficials,
+validatePairedSectionImages,
+} from '../src/modules/home-content/home-content.validation.js';
 
 describe('content image record updates', () => {
+  it('accepts four hero officials with stable image fields', () => {
+    expect(() =>
+      validateHeroOfficials(
+        {
+          officials: [
+            { name: 'Minister 1', designation: 'Chief Minister', imageField: 'officials[0].image' },
+            {
+              name: 'Minister 2',
+              designation: 'Deputy Chief Minister',
+              imageField: 'officials[1].image',
+            },
+            { name: 'Minister 3', designation: 'Minister', imageField: 'officials[2].image' },
+            {
+              name: 'Guest',
+              designation: 'Special Chief Guest',
+              imageField: 'officials[3].image',
+            },
+          ],
+        },
+        [
+          { fieldname: 'officials[0].image' },
+          { fieldname: 'officials[1].image' },
+          { fieldname: 'officials[2].image' },
+          { fieldname: 'officials[3].image' },
+        ],
+        true,
+      ),
+    ).not.toThrow();
+  });
+
+  it('rejects hero officials without all four images on create', () => {
+    expect(() =>
+      validateHeroOfficials(
+        {
+          officials: [
+            { name: 'Minister 1', designation: 'Chief Minister', imageField: 'officials[0].image' },
+            {
+              name: 'Minister 2',
+              designation: 'Deputy Chief Minister',
+              imageField: 'officials[1].image',
+            },
+            { name: 'Minister 3', designation: 'Minister', imageField: 'officials[2].image' },
+            {
+              name: 'Guest',
+              designation: 'Special Chief Guest',
+              imageField: 'officials[3].image',
+            },
+          ],
+        },
+        [{ fieldname: 'officials[0].image' }],
+        true,
+      ),
+    ).toThrowError(expect.objectContaining({ code: 'HERO_OFFICIALS_REQUIRED' }));
+  });
+
   it('allows replacing one image field in a partial section update', () => {
     expect(() =>
       validatePairedSectionImages(
